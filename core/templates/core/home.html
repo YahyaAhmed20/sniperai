@@ -1,0 +1,131 @@
+{% extends 'core/base.html' %}
+{% load i18n %}
+
+{% block title %}AI Knowledge Assistant | {% translate 'Home' %}{% endblock %}
+
+{% block body_attributes %}{% endblock %}
+
+{% block content %}
+    <section class="hero-section bg-primary text-white py-5">
+        <div class="container">
+            <div class="row justify-content-center">
+                <div class="col-lg-8 text-center">
+                    <span class="badge bg-light text-primary mb-3 placeholder-badge">
+                        {% translate 'Platform' %}
+                    </span>
+                    <h1 class="hero-title display-4 fw-bold">
+                        {% translate 'AI Knowledge Assistant' %}
+                    </h1>
+                    <p class="hero-subtitle lead">
+                        {% translate 'Advanced AI-powered knowledge management platform.' %}
+                    </p>
+                    <div class="d-grid d-md-flex justify-content-md-center gap-3">
+                        <a href="#get-started" class="btn btn-light btn-lg px-4">
+                            {% translate 'Get Started' %}
+                        </a>
+                        <a href="#features" class="btn btn-outline-light btn-lg px-4">
+                            {% translate 'Explore Features' %}
+                        </a>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section id="features" class="py-5 bg-light">
+        <div class="container">
+            <div class="row mb-5">
+                <div class="col-lg-8 mx-auto text-center">
+                    <h2 class="section-title fw-bold mb-3">{% translate 'Features' %}</h2>
+                    <p class="text-muted">
+                        {% translate 'A comprehensive tool to help you organize and retrieve knowledge effortlessly.' %}
+                    </p>
+                </div>
+            </div>
+            <div class="row g-4">
+                <div class="col-md-6 col-lg-4">
+                    <div class="card feature-card h-100 border-0 shadow-sm">
+                        <div class="card-body">
+                            <div class="feature-icon mb-3">
+                                <svg class="bi bi-gear-wide-connected" width="48" height="48" fill="currentColor" viewBox="0 0 16 16">
+                                    <path fill-rule="evenodd" d="M5.354 8.646a.5.5 0 0 1 0-.708l1-1a.5.5 0 1 1 .708.708l-1 1a.5.5 0 0 1-.708 0m2.121-8.243a.5.5 0 0 1 .707 0l2.828 2.828a.5.5 0 1 1-.707.707L8.587 4.121A.5.5 0 0 1 8 3.664V2.5a.5.5 0 0 1 .5-.5h1.164a.5.5 0 0 1 .354.146l1.414 1.414a.5.5 0 0 1 0 .707l-1.414 1.414a.5.5 0 0 1-.707 0L8.5 5.793V7h1.164a.5.5 0 0 1 .354.146l1.414 1.414a.5.5 0 0 1 0 .707l-1.414 1.414a.5.5 0 0 1-.707 0L8.5 10.207V11.5a.5.5 0 0 1-.5.5H7a.5.5 0 0 1-.5-.5v-1.164a.5.5 0 0 1-.146-.354l-1.414-1.414a.5.5 0 0 1 0-.707l1.414-1.414a.5.5 0 0 1 .707 0L7.5 6.207V5H6.336a.5.5 0 0 1-.354-.146l-1.414-1.414a.5.5 0 0 1 0-.707l1.414-1.414a.5.5 0 0 1 .707 0L7.5 3.793V2.5h-1.164a.5.5 0 0 1-.354-.146L4.77.746a.5.5 0 0 1 0-.708zM7.25 9a1 1 0 1 1-2 0 1 1 0 0 1 2 0m4-8a1 1 0 1 0 0 2 1 1 0 0 0 0-2m-6 2a1 1 0 1 0 0 2 1 1 0 0 0 0-2m9 1a1 1 0 1 0 0 2 1 1 0 0 0 0-2m-3 1a1 1 0 1 0 0 2 1 1 0 0 0 0-2"/>
+                                </svg>
+                            </div>
+                            <h5 class="card-title">{% translate 'Knowledge Management' %}</h5>
+                            <p class="card-text small">
+                                {% translate 'Feature under development. Coming soon.' %}
+                            </p>
+                            <span class="badge bg-warning text-dark placeholder-badge">
+                                {% translate 'Coming Soon' %}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-6 col-lg-4">
+                    <div class="card feature-card h-100 border-0 shadow-sm">
+                        <div class="card-body">
+                            <div class="feature-icon mb-3">
+                                <svg class="bi bi-search" width="48" height="48" fill="currentColor" viewBox="0 0 16 16">
+                                    <path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/>
+                                </svg>
+                            </div>
+                            <h5 class="card-title">{% translate 'Smart Search' %}</h5>
+                            <p class="card-text small">
+                                {% translate 'Feature under development. Coming soon.' %}
+                            </p>
+                            <span class="badge bg-warning text-dark placeholder-badge">
+                                {% translate 'Coming Soon' %}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-6 col-lg-4">
+                    <div class="card feature-card h-100 border-0 shadow-sm">
+                        <div class="card-body">
+                            <div class="feature-icon mb-3">
+                                <svg class="bi bi-chat-right-text" width="48" height="48" fill="currentColor" viewBox="0 0 16 16">
+                                    <path d="M2 1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h9.586a2 2 0 0 1 1.414.586l2 2V2a1 1 0 0 0-1-1z"/>
+                                    <path d="M3 3.5a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5M3 6a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9A.5.5 0 0 1 3 6M3 8.5a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5"/>
+                                </svg>
+                            </div>
+                            <h5 class="card-title">{% translate 'Interactive Assistant' %}</h5>
+                            <p class="card-text small">
+                                {% translate 'Feature under development. Coming soon.' %}
+                            </p>
+                            <span class="badge bg-warning text-dark placeholder-badge">
+                                {% translate 'Coming Soon' %}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section id="get-started" class="py-5 text-center bg-white">
+        <div class="container">
+            <h2 class="fw-bold mb-4">{% translate 'Get Started' %}</h2>
+            <p class="text-muted mb-5">
+                {% translate 'Registration and login features under development. Please check back soon.' %}
+            </p>
+            <div class="row justify-content-center">
+                <div class="col-lg-6">
+                    <div class="card border-0 shadow-sm p-4">
+                        <div class="card-body text-center">
+                            <div class="mb-3">
+                                <svg class="bi bi-building" width="64" height="64" fill="currentColor" viewBox="0 0 16 16">
+                                    <path d="M14.763.075A.5.5 0 0 1 15 .5V15h2a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-.5.5h-2v2a.5.5 0 0 1-.5.5h-14a.5.5 0 0 1-.5-.5v-14a.5.5 0 0 1 .5-.5zm-3.5.5A.5.5 0 0 0 11 1H10v3h2a.5.5 0 0 1 .5.5v6h-1V3.5a.5.5 0 0 0-.5-.5H10v-2.5zm-2-.5a.5.5 0 0 0-.5.5v6h-1V1.5zm-3.5.5a.5.5 0 0 0-.5.5v6h-1V2a.5.5 0 0 0-.5-.5H2v14h2v-3.5a.5.5 0 0 1 .5-.5H9V2.5a.5.5 0 0 0-.5-.5z"/>
+                                    <path d="M8.5 10v-2H6v2zm0 2v2H6v-2zm3-4v2H9v-2zm0 2v2H9v-2zm0-7a.5.5 0 0 1 .5.5v6h-1V4.5a.5.5 0 0 1 .5-.5z"/>
+                                </svg>
+                            </div>
+                            <h5 class="card-title">{% translate 'Dashboard' %}</h5>
+                            <p class="card-text small text-muted">
+                                {% translate 'Feature under development.' %}
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+{% endblock %}

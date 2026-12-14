@@ -1,0 +1,46 @@
+{% load i18n %}
+<!DOCTYPE html>
+<html lang="{{ LANGUAGE_CODE|default:'en' }}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% translate 'Verify your email address' %}</title>
+</head>
+<body style="font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+    <h1 style="color: #0d6efd;">{% translate 'Verify your email address' %}</h1>
+
+    <p>{% translate 'Hello' %}, {{ user.email }}</p>
+
+    <p>{% translate 'Thank you for registering with AI Knowledge Assistant.' %}</p>
+
+    <p>{% translate 'To activate your account, please click the button below:' %}</p>
+
+    <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
+        <tr>
+            <td align="center">
+                <a href="{{ verify_url }}"
+                   style="background-color: #0d6efd; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">
+                    {% translate 'Verify Email Address' %}
+                </a>
+            </td>
+        </tr>
+    </table>
+
+    <p style="margin-top: 24px;">
+        {% translate 'Or copy and paste this link into your browser:' %}<br>
+        <a href="{{ verify_url }}">{{ verify_url }}</a>
+    </p>
+
+    <p style="font-size: 14px; color: #6c757d;">
+        {% translate 'This link will expire in 24 hours.' %}<br>
+        {% translate 'If you did not register for an account, please ignore this email.' %}
+    </p>
+
+    <hr style="border: none; border-top: 1px solid #dee2e6; margin: 24px 0;">
+
+    <p style="font-size: 14px; color: #6c757d;">
+        {% translate 'Thank you,' %}<br>
+        <strong>{% translate 'AI Knowledge Assistant Team' %}</strong>
+    </p>
+</body>
+</html>

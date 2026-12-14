@@ -1,0 +1,107 @@
+{% extends 'core/base.html' %}
+{% load i18n static %}
+
+{% block title %}{{ knowledge_base.name }} | {% translate 'Documents' %}{% endblock %}
+
+{% block content %}
+<div class="container mt-4">
+    <nav>
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item">
+                <a href="{% url 'core:home' %}">{% translate 'Home' %}</a>
+            </li>
+            <li class="breadcrumb-item">
+                <a
+                    href="{% url 'knowledge:list' org_slug=workspace.organization.slug workspace_slug=workspace.slug %}"
+                >
+                    {{ workspace.name }}
+                </a>
+            </li>
+            <li class="breadcrumb-item active">{{ knowledge_base.name }}</li>
+        </ol>
+    </nav>
+
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <div>
+            <h1 class="h3">{{ knowledge_base.name }}</h1>
+            <p class="text-muted">{{ knowledge_base.description|default:"—" }}</p>
+        </div>
+        <div class="d-flex gap-2">
+            {% if can_write %}
+            <a
+                href="{% url 'knowledge:upload' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug %}"
+                class="btn btn-primary"
+            >
+                {% translate 'Upload Document' %}
+            </a>
+            {% endif %}
+            <a
+                href="{% url 'knowledge:list' org_slug=workspace.organization.slug workspace_slug=workspace.slug %}"
+                class="btn btn-outline-secondary"
+            >
+                {% translate 'Back to Knowledge Bases' %}
+            </a>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <h5 class="card-title mb-0">{% translate 'Documents' %}</h5>
+        </div>
+        <div class="card-body">
+            {% if documents %}
+                <div class="table-responsive">
+                    <table class="table table-hover">
+                        <thead>
+                            <tr>
+                                <th>{% translate 'File Name' %}</th>
+                                <th>{% translate 'Status' %}</th>
+                                <th>{% translate 'Size' %}</th>
+                                <th>{% translate 'Uploaded' %}</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for document in documents %}
+                            <tr>
+                                <td>
+                                    {% if can_read %}
+                                    <a
+                                        href="{% url 'knowledge:download' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug document_id=document.id %}"
+                                        class="text-decoration-none"
+                                    >
+                                        {{ document.original_filename }}
+                                    </a>
+                                    {% else %}
+                                    {{ document.original_filename }}
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <span
+                                        class="badge bg-{% if document.status == 'completed' %}success{% elif document.status == 'failed' %}danger{% elif document.status == 'processing' %}warning{% else %}secondary{% endif %}"
+                                    >
+                                        {{ document.get_status_display }}
+                                    </span>
+                                </td>
+                                <td>{{ document.file_size }} bytes</td>
+                                <td>{{ document.created_at|date:"Y-m-d H:i" }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% for document in documents %}
+                    {% if document.status == 'failed' and document.error_message %}
+                    <div class="alert alert-warning mt-3" role="alert">
+                        <strong>{{ document.original_filename }}</strong>: {{ document.error_message }}
+                    </div>
+                    {% endif %}
+                {% endfor %}
+            {% else %}
+                <div class="alert alert-info">
+                    {% translate 'No documents uploaded yet.' %}
+                </div>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,108 @@
+# Arabic translations for AI Knowledge Assistant project.
+# Copyright (C) 2026 THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the PACKAGE package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: sniperai 1.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-11 18:24+0200\n"
+"PO-Revision-Date: 2026-12-11 18:30+0200\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: Arabic <LL@li.org>\n"
+"Language: ar\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=6; plural=n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 "
+"&& n%100<=10 ? 3 : n%100>=11 && n%100<=99 ? 4 : 5;\n"
+
+#: .\core\templates\core\base.html:38
+msgid "Toggle navigation"
+msgstr "تبديل التنقل"
+
+#: .\core\templates\core\base.html:45 .\core\templates\core\home.html:4
+msgid "Home"
+msgstr "الرئيسية"
+
+#: .\core\templates\core\base.html:48 .\core\templates\core\home.html:39
+msgid "Features"
+msgstr "الميزات"
+
+#: .\core\templates\core\base.html:51
+msgid "About"
+msgstr "عن النظام"
+
+#: .\core\templates\core\base.html:84
+msgid "Close"
+msgstr "إغلاق"
+
+#: .\core\templates\core\base.html:101 .\core\templates\core\home.html:17
+msgid "AI Knowledge Assistant"
+msgstr "مساعد المعرفة الذكي"
+
+#: .\core\templates\core\base.html:101
+msgid "All rights reserved."
+msgstr "جميع الحقوق محفوظة."
+
+#: .\core\templates\core\base.html:106
+msgid "SaaS platform built with Django and Bootstrap 5."
+msgstr "نظام أساسي تم إنشاؤه باستخدام Django و Bootstrap 5."
+
+#: .\core\templates\core\home.html:14
+msgid "Platform"
+msgstr "نظام أساسي"
+
+#: .\core\templates\core\home.html:20
+msgid "Advanced AI-powered knowledge management platform."
+msgstr "منصة متقدمة لإدارة المعرفة المدعومة بالذكاء الاصطناعي."
+
+#: .\core\templates\core\home.html:24 .\core\templates\core\home.html:107
+msgid "Get Started"
+msgstr "ابدأ الآن"
+
+#: .\core\templates\core\home.html:27
+msgid "Explore Features"
+msgstr "استكشف الميزات"
+
+#: .\core\templates\core\home.html:41
+msgid ""
+"A comprehensive tool to help you organize and retrieve knowledge "
+"effortlessly."
+msgstr "أداة شاملة لمساعدتك في تنظيم واسترجاع معرفتك بسهولة."
+
+#: .\core\templates\core\home.html:54
+msgid "Knowledge Management"
+msgstr "إدارة المعرفة"
+
+#: .\core\templates\core\home.html:56 .\core\templates\core\home.html:74
+#: .\core\templates\core\home.html:93
+msgid "Feature under development. Coming soon."
+msgstr "ميزة قيد التطوير. سيتم الإعلان عنها قريباً."
+
+#: .\core\templates\core\home.html:59 .\core\templates\core\home.html:77
+#: .\core\templates\core\home.html:96
+msgid "Coming Soon"
+msgstr "قريباً"
+
+#: .\core\templates\core\home.html:72
+msgid "Smart Search"
+msgstr "البحث الذكي"
+
+#: .\core\templates\core\home.html:91
+msgid "Interactive Assistant"
+msgstr "مساعد تفاعلي"
+
+#: .\core\templates\core\home.html:109
+msgid ""
+"Registration and login features under development. Please check back soon."
+msgstr "ميزة التسجيل والدخول قيد التطوير. يرجى العودة لاحقاً."
+
+#: .\core\templates\core\home.html:121
+msgid "Dashboard"
+msgstr "لوحة التحكم"
+
+#: .\core\templates\core\home.html:123
+msgid "Feature under development."
+msgstr "ميزة قيد التطوير."
