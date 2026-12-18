@@ -1,17 +1,26 @@
 import hashlib
 import logging
+import math
 import os
+from dataclasses import dataclass
+from typing import List
 
 from django.core.exceptions import ValidationError, PermissionDenied
-from django.db import transaction
+from django.db import IntegrityError, transaction
+from django.db.models import F
 from django.utils import timezone
 
 from organizations.services import (
+    can_access_workspace_content,
     can_write_workspace_content,
     workspace_content_queryset,
     workspace_management_queryset,
 )
 
+from .embeddings.exceptions import EmbeddingAPIError
+from .embeddings.providers import Embedding
+from .embeddings.service import EmbedChunksResult
+from pgvector.django import CosineDistance
 from .extraction import (
     EncryptedPDFError,
     InvalidFileError,
@@ -20,7 +29,7 @@ from .extraction import (
     UnsupportedFileTypeError,
     extract_document,
 )
-from .models import Document, DocumentText, DocumentChunk, DocumentIndexRun, KnowledgeBase
+from .models import Document, DocumentText, DocumentChunk, DocumentChunkVector, DocumentIndexRun, KnowledgeBase
 from .chunking import ChunkingConfig, DefaultTokenCounter, chunk_text
 
 logger = logging.getLogger(__name__)
@@ -514,3 +523,514 @@ def chunk_document_text(*, document: Document) -> DocumentIndexRun:
         raise ChunkingError("Failed to persist document chunks.") from exc
 
     return run
+
+
+class VectorPersistenceError(Exception):
+    """Base exception for vector persistence failures."""
+
+
+class VectorPersistenceInputError(VectorPersistenceError):
+    """Raised when vector persistence input validation fails."""
+
+
+class VectorPersistenceWriteError(VectorPersistenceError):
+    """Raised when vector persistence database write fails."""
+
+
+class ActivationError(Exception):
+    """Raised when index run activation fails validation."""
+
+
+VECTOR_DIMENSIONS = 1536
+
+
+def persist_chunk_vectors(
+    *,
+    run: DocumentIndexRun,
+    result: EmbedChunksResult,
+) -> int:
+    """
+    Persist embedding vectors for chunks in an index run.
+
+    Validates the entire batch before any database write. All vectors are
+    saved inside a single ``transaction.atomic()`` block using ``bulk_create``.
+    On failure, the transaction rolls back completely and the run is marked
+    as failed in a separate transaction.
+
+    Parameters:
+        run: The DocumentIndexRun whose chunks' vectors should be persisted.
+        result: An EmbedChunksResult from EmbeddingService.embed_chunks().
+
+    Returns:
+        The number of vectors persisted.
+
+    Raises:
+        VectorPersistenceInputError: If validation fails (missing chunks,
+            duplicate mappings, wrong dimensions, non-finite values, etc.).
+        VectorPersistenceWriteError: If the database write fails.
+    """
+    # --- Defensive input validation (no AttributeError/TypeError leaks) ---
+    if run is None:
+        raise VectorPersistenceInputError(
+            "DocumentIndexRun is required."
+        )
+    if result is None:
+        raise VectorPersistenceInputError(
+            "EmbedChunksResult is required."
+        )
+
+    # Validate run exists and is saved
+    if not run.pk:
+        raise VectorPersistenceInputError(
+            "DocumentIndexRun must be saved before persisting vectors."
+        )
+
+    # Validate run belongs to a document
+    if not run.document_id:
+        raise VectorPersistenceInputError(
+            "DocumentIndexRun must be associated with a document."
+        )
+
+    # --- Embedding provenance validation ---
+    # When run metadata is populated, the result must match exactly.
+    if run.embedding_provider:
+        if result.provider != run.embedding_provider:
+            raise VectorPersistenceInputError(
+                f"Result provider ({result.provider!r}) does not match run "
+                f"embedding provider ({run.embedding_provider!r})."
+            )
+    if run.embedding_model:
+        if result.model != run.embedding_model:
+            raise VectorPersistenceInputError(
+                f"Result model ({result.model!r}) does not match run "
+                f"embedding model ({run.embedding_model!r})."
+            )
+    if run.embedding_dimensions is not None:
+        if result.dimensions != run.embedding_dimensions:
+            raise VectorPersistenceInputError(
+                f"Result dimensions ({result.dimensions}) do not match run "
+                f"embedding dimensions ({run.embedding_dimensions})."
+            )
+
+    # Get all chunks for this run
+    chunks = list(run.chunks.all())
+    if not chunks:
+        raise VectorPersistenceInputError(
+            "DocumentIndexRun has no chunks to persist vectors for."
+        )
+
+    # Validate result is not empty
+    try:
+        vectors = list(result.vectors)
+    except (TypeError, AttributeError):
+        raise VectorPersistenceInputError(
+            "EmbedChunksResult.vectors is not iterable."
+        )
+    if not vectors:
+        raise VectorPersistenceInputError("No vectors to persist.")
+
+    # Build chunk lookup by pk
+    chunks_by_pk = {chunk.pk: chunk for chunk in chunks}
+
+    # Validate every vector maps to a chunk in this run, no duplicates
+    chunk_pks_seen = set()
+    for cv in vectors:
+        try:
+            chunk = cv.chunk
+            emb = cv.embedding
+        except AttributeError:
+            raise VectorPersistenceInputError(
+                "Embedding result item is missing chunk or embedding."
+            )
+        if chunk is None or emb is None:
+            raise VectorPersistenceInputError(
+                "Embedding result item has a null chunk or embedding."
+            )
+        if chunk.pk not in chunks_by_pk:
+            raise VectorPersistenceInputError(
+                f"Chunk {chunk.pk} does not belong to index run {run.id}."
+            )
+        if chunk.pk in chunk_pks_seen:
+            raise VectorPersistenceInputError(
+                f"Duplicate chunk mapping for chunk {chunk.pk}."
+            )
+        chunk_pks_seen.add(chunk.pk)
+
+    # Check for missing chunk mappings (every chunk must have a vector)
+    missing_pks = set(chunks_by_pk.keys()) - chunk_pks_seen
+    if missing_pks:
+        raise VectorPersistenceInputError(
+            f"Missing vector mappings for chunks: {sorted(missing_pks)}."
+        )
+
+    # Validate each embedding vector
+    for cv in vectors:
+        emb = cv.embedding
+        if not isinstance(emb, Embedding):
+            raise VectorPersistenceInputError(
+                "Provider returned a non-Embedding result."
+            )
+        vector = emb.vector
+        if not isinstance(vector, (list, tuple)):
+            raise VectorPersistenceInputError(
+                f"Embedding at index {emb.index} does not contain a valid "
+                "vector sequence."
+            )
+        if len(vector) != VECTOR_DIMENSIONS:
+            raise VectorPersistenceInputError(
+                f"Embedding at index {emb.index} has {len(vector)} dimensions; "
+                f"expected {VECTOR_DIMENSIONS}."
+            )
+        for value in vector:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise VectorPersistenceInputError(
+                    f"Embedding at index {emb.index} contains a non-numeric "
+                    "value."
+                )
+            try:
+                if math.isnan(value) or math.isinf(value):
+                    raise VectorPersistenceInputError(
+                        f"Embedding at index {emb.index} contains a non-finite "
+                        "value."
+                    )
+            except TypeError:
+                raise VectorPersistenceInputError(
+                    f"Embedding at index {emb.index} contains a non-numeric "
+                    "value."
+                )
+
+    # Check for existing vectors (duplicate persistence attempt)
+    existing_count = DocumentChunkVector.objects.filter(
+        chunk__in=chunks
+    ).count()
+    if existing_count > 0:
+        raise VectorPersistenceInputError(
+            "Vectors already exist for one or more chunks in this index run."
+        )
+
+    # Atomic persistence
+    try:
+        with transaction.atomic():
+            vector_objs = [
+                DocumentChunkVector(
+                    chunk=cv.chunk,
+                    embedding=list(cv.embedding.vector),
+                )
+                for cv in vectors
+            ]
+            DocumentChunkVector.objects.bulk_create(vector_objs)
+    except IntegrityError as exc:
+        # OneToOne constraint violation - duplicate persistence attempt
+        logger.exception(
+            "Duplicate vector persistence attempt for run %s", run.id
+        )
+        raise VectorPersistenceInputError(
+            "Vectors already exist for one or more chunks in this index run."
+        ) from exc
+    except Exception as exc:
+        # Rollback is automatic with transaction.atomic()
+        # Mark run as failed in separate transaction. Do not overwrite an
+        # already-FAILED status (unrelated prior failure). Any other status
+        # (including COMPLETED from EmbeddingService) transitions to FAILED
+        # because vector persistence did not succeed.
+        try:
+            DocumentIndexRun.objects.filter(
+                id=run.id,
+            ).exclude(
+                embedding_status=run.EMBEDDING_STATUS_FAILED,
+            ).update(
+                embedding_status=run.EMBEDDING_STATUS_FAILED,
+                embedding_completed_at=timezone.now(),
+                embedding_error_details="Failed to persist vectors.",
+            )
+        except Exception:
+            # If recording failure also fails, log without hiding the original
+            logger.exception(
+                "Failed to mark run %s as failed after vector persistence error.",
+                run.id,
+            )
+
+        logger.exception(
+            "Unexpected error persisting vectors for document %s: %s",
+            run.document_id,
+            exc,
+        )
+        raise VectorPersistenceWriteError("Failed to persist vectors.") from exc
+
+    return len(vector_objs)
+
+
+def activate_index_run(*, run: DocumentIndexRun) -> None:
+    """
+    Activate a DocumentIndexRun as the document's active_index_run.
+
+    Validates all preconditions inside a single transaction.atomic() block.
+    The DocumentIndexRun is re-fetched from the database by primary key so
+    that any in-memory tampering of ``document_id`` cannot cause activation
+    against the wrong document. The target document is locked with
+    select_for_update() inside the same transaction, and active_index_run is
+    updated within that transaction. On any failure, the transaction rolls
+    back and active_index_run remains unchanged.
+
+    Preconditions:
+      - run is saved (has a primary key).
+      - run is associated with a document (from the database record).
+      - run.chunking status is DocumentIndexRun.STATUS_COMPLETED.
+      - run.embedding_status is DocumentIndexRun.EMBEDDING_STATUS_COMPLETED.
+      - run.embedding_dimensions equals VECTOR_DIMENSIONS (1536).
+      - run has at least one DocumentChunk.
+      - every DocumentChunk in the run has a DocumentChunkVector.
+      - number of DocumentChunkVector records equals number of chunks.
+      - run belongs to the locked document.
+
+    On success, document.active_index_run is set to run and only that field
+    is saved. Old runs, chunks, and vectors are never deleted.
+
+    Raises:
+        ActivationError: If any validation precondition fails.
+    """
+    if run is None:
+        raise ActivationError("DocumentIndexRun is required.")
+    if not run.pk:
+        raise ActivationError("DocumentIndexRun must be saved before activation.")
+
+    with transaction.atomic():
+        # Re-fetch the run from the database so in-memory changes to
+        # document_id (or any other field) cannot bypass validation.
+        db_run = DocumentIndexRun.objects.select_for_update().get(pk=run.pk)
+
+        if not db_run.document_id:
+            raise ActivationError(
+                "DocumentIndexRun must be associated with a document."
+            )
+
+        # Lock the target document inside the same transaction.
+        document = Document.objects.select_for_update().get(
+            pk=db_run.document_id
+        )
+
+        # Verify the run actually belongs to this document (DB relationship).
+        if document.pk != db_run.document_id:
+            raise ActivationError(
+                f"DocumentIndexRun {db_run.id} does not belong to document "
+                f"{document.id}."
+            )
+
+        # Chunking must be completed.
+        if db_run.status != DocumentIndexRun.STATUS_COMPLETED:
+            raise ActivationError(
+                f"DocumentIndexRun {db_run.id} chunking status is "
+                f"'{db_run.status}', expected "
+                f"'{DocumentIndexRun.STATUS_COMPLETED}'."
+            )
+
+        # Embedding must be completed.
+        if (
+            db_run.embedding_status
+            != DocumentIndexRun.EMBEDDING_STATUS_COMPLETED
+        ):
+            raise ActivationError(
+                f"DocumentIndexRun {db_run.id} embedding status is "
+                f"'{db_run.embedding_status}', expected "
+                f"'{DocumentIndexRun.EMBEDDING_STATUS_COMPLETED}'."
+            )
+
+        # Dimensions must match.
+        if db_run.embedding_dimensions != VECTOR_DIMENSIONS:
+            raise ActivationError(
+                f"DocumentIndexRun {db_run.id} embedding dimensions is "
+                f"{db_run.embedding_dimensions}, expected {VECTOR_DIMENSIONS}."
+            )
+
+        # Run must not be empty.
+        chunks = DocumentChunk.objects.filter(index_run=db_run)
+        chunk_count = chunks.count()
+        if chunk_count == 0:
+            raise ActivationError(
+                f"DocumentIndexRun {db_run.id} has no chunks to activate."
+            )
+
+        # Every chunk must have a vector record, and counts must match.
+        vector_count = DocumentChunkVector.objects.filter(
+            chunk__index_run=db_run
+        ).count()
+        if vector_count != chunk_count:
+            raise ActivationError(
+                f"DocumentIndexRun {db_run.id} has {chunk_count} chunks but "
+                f"{vector_count} vector records."
+            )
+
+        # All checks passed — activate. Only active_index_run is saved.
+        document.active_index_run = db_run
+        document.save(update_fields=["active_index_run"])
+
+
+# ----------------------------------------------------------------------
+# Semantic Search
+# ----------------------------------------------------------------------
+
+
+class SemanticSearchError(Exception):
+    """Raised when semantic search input validation fails."""
+
+
+@dataclass(frozen=True)
+class SemanticSearchResult:
+    """A single semantic search result."""
+
+    chunk: DocumentChunk
+    document: Document
+    distance: float
+    similarity: float
+
+
+MAX_SEARCH_LIMIT = 100
+
+
+def semantic_search(
+    *,
+    query_text: str,
+    knowledge_base: KnowledgeBase,
+    actor,
+    provider,
+    limit: int = 10,
+    threshold: float | None = None,
+) -> List[SemanticSearchResult]:
+    """
+    Execute a semantic search over chunks in the given knowledge base.
+
+    Search is restricted to vectors belonging to the document's active index
+    run (Document.active_index_run). Inactive KnowledgeBase, Workspace, or
+    Organization are excluded. Access is validated via the existing
+    can_access_workspace_content() permission check — raw Organization or
+    Workspace IDs are never trusted.
+
+    Parameters:
+        query_text: The user's natural-language query.
+        knowledge_base: The KnowledgeBase to search within.
+        actor: The user performing the search (for permission checks).
+        provider: An EmbeddingProvider used to embed the query.
+        limit: Maximum number of results (1..MAX_SEARCH_LIMIT).
+        threshold: Optional minimum similarity (0..1). Results with similarity
+            below this value are excluded.
+
+    Returns:
+        A list of SemanticSearchResult ordered by cosine distance ascending
+        (most similar first).
+
+    Raises:
+        SemanticSearchError: If input validation fails.
+        PermissionDenied: If the actor cannot access the workspace content.
+        EmbeddingAPIError: If the embedding provider fails.
+    """
+    # --- Validate query text ---
+    if not query_text or not query_text.strip():
+        raise SemanticSearchError("Query text is required.")
+
+    # --- Validate knowledge base and actor access ---
+    if knowledge_base is None:
+        raise SemanticSearchError("Knowledge base is required.")
+
+    if not knowledge_base.is_active:
+        raise SemanticSearchError("Knowledge base is not active.")
+
+    workspace = knowledge_base.workspace
+    if not workspace.is_active:
+        raise SemanticSearchError("Workspace is not active.")
+
+    if not workspace.organization.is_active:
+        raise SemanticSearchError("Organization is not active.")
+
+    if not can_access_workspace_content(actor, workspace):
+        raise PermissionDenied("You do not have access to this workspace content.")
+
+    # --- Validate limit ---
+    if isinstance(limit, bool):
+        raise SemanticSearchError("Limit must be an integer, not a boolean.")
+    if not isinstance(limit, int):
+        raise SemanticSearchError("Limit must be an integer.")
+    if limit < 1:
+        raise SemanticSearchError("Limit must be at least 1.")
+    if limit > MAX_SEARCH_LIMIT:
+        limit = MAX_SEARCH_LIMIT
+
+    # --- Validate threshold ---
+    if threshold is not None:
+        if isinstance(threshold, bool):
+            raise SemanticSearchError("Threshold must be a number, not a boolean.")
+        if not isinstance(threshold, (int, float)):
+            raise SemanticSearchError("Threshold must be a number.")
+        threshold = float(threshold)
+        if not (0.0 <= threshold <= 1.0):
+            raise SemanticSearchError("Threshold must be between 0 and 1.")
+
+    # --- Embed the query ---
+    try:
+        query_embedding = provider.embed_query(query_text)
+    except EmbeddingAPIError:
+        raise
+    except Exception as exc:
+        raise EmbeddingAPIError(f"Embedding provider failed: {exc}") from exc
+
+    # --- Validate query embedding ---
+    if query_embedding is None:
+        raise SemanticSearchError("Embedding provider returned no result.")
+    if not hasattr(query_embedding, "vector"):
+        raise SemanticSearchError("Embedding result has no vector attribute.")
+    if not isinstance(query_embedding.vector, (list, tuple)):
+        raise SemanticSearchError("Embedding provider returned an invalid vector.")
+    if len(query_embedding.vector) != VECTOR_DIMENSIONS:
+        raise SemanticSearchError(
+            f"Query embedding has {len(query_embedding.vector)} dimensions; "
+            f"expected {VECTOR_DIMENSIONS}."
+        )
+    for value in query_embedding.vector:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise SemanticSearchError("Embedding contains a non-numeric value.")
+        if math.isnan(value) or math.isinf(value):
+            raise SemanticSearchError("Embedding contains a non-finite value.")
+
+    # --- Execute search ---
+    # Only vectors whose DocumentIndexRun is the document's active_index_run
+    # are eligible. This excludes old/incomplete runs automatically.
+    results_qs = (
+        DocumentChunkVector.objects.filter(
+            chunk__index_run__document__knowledge_base=knowledge_base,
+            chunk__index_run__document__active_index_run=F(
+                "chunk__index_run__id"
+            ),
+            chunk__index_run__status=DocumentIndexRun.STATUS_COMPLETED,
+            chunk__index_run__embedding_status=DocumentIndexRun.EMBEDDING_STATUS_COMPLETED,
+            chunk__index_run__embedding_dimensions=VECTOR_DIMENSIONS,
+            chunk__index_run__document__status="completed",
+            chunk__index_run__document__knowledge_base__workspace__is_active=True,
+            chunk__index_run__document__knowledge_base__workspace__organization__is_active=True,
+            chunk__index_run__document__knowledge_base__is_active=True,
+        )
+        .annotate(distance=CosineDistance("embedding", list(query_embedding.vector)))
+    )
+
+    # Apply threshold at the database level BEFORE limit, so results that
+    # satisfy the threshold but appear beyond the first `limit` rows are
+    # still considered for inclusion.
+    if threshold is not None:
+        results_qs = results_qs.filter(distance__lte=1.0 - threshold)
+
+    results_qs = results_qs.order_by("distance")[:limit]
+
+    results: List[SemanticSearchResult] = []
+    for vec in results_qs:
+        chunk = vec.chunk
+        document = chunk.index_run.document
+        distance = float(vec.distance)
+        similarity = 1.0 - distance
+        results.append(
+            SemanticSearchResult(
+                chunk=chunk,
+                document=document,
+                distance=distance,
+                similarity=similarity,
+            )
+        )
+
+    return results

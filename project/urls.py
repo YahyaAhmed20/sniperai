@@ -22,5 +22,7 @@ urlpatterns = [
     path('', include('core.urls')),
     path('accounts/', include('accounts.urls')),
     path('knowledge/', include('knowledge.urls')),
+    path('conversations/', include('conversations.urls')),
+    path('agents/', include('agents.urls')),
     path('i18n/', include('django.conf.urls.i18n')),
 ]

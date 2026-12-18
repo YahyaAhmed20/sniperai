@@ -45,11 +45,16 @@
                         <a class="nav-link active" href="{% url 'core:home' %}">{% translate 'Home' %}</a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link" href="#features">{% translate 'Features' %}</a>
+                        <a class="nav-link" href="{% if request.resolver_match.url_name == 'home' %}#features{% else %}{% url 'core:home' %}#features{% endif %}">{% translate 'Features' %}</a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link" href="#about">{% translate 'About' %}</a>
+                        <a class="nav-link" href="{% if request.resolver_match.url_name == 'home' %}#about{% else %}{% url 'core:home' %}#about{% endif %}">{% translate 'About' %}</a>
                     </li>
+                    {% if request.user.is_authenticated %}
+                    <li class="nav-item">
+                        <a class="nav-link" href="{% url 'core:dashboard' %}">{% translate 'Dashboard' %}</a>
+                    </li>
+                    {% endif %}
                 </ul>
                 <div class="d-flex">
                     <form action="{% url 'set_language' %}" method="post" class="d-inline me-2">

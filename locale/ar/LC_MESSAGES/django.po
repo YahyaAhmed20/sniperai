@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: sniperai 1.0\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-11 18:24+0200\n"
-"PO-Revision-Date: 2026-12-11 18:30+0200\n"
+"POT-Creation-Date: 2026-12-17 18:30+0200\n"
+"PO-Revision-Date: 2026-12-16 19:30+0200\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Arabic <LL@li.org>\n"
 "Language: ar\n"
@@ -18,11 +18,403 @@ msgstr ""
 "Plural-Forms: nplurals=6; plural=n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 "
 "&& n%100<=10 ? 3 : n%100>=11 && n%100<=99 ? 4 : 5;\n"
 
+#: .\accounts\templates\accounts\emails\password_reset_email.html:7
+#: .\accounts\templates\accounts\emails\password_reset_email.html:10
+#: .\accounts\templates\accounts\emails\password_reset_email.txt:3
+#: .\accounts\templates\accounts\password_reset_subject.txt:2
+#, fuzzy
+#| msgid "Password Reset Complete"
+msgid "Password Reset Request"
+msgstr "اكتمل إعادة تعيين كلمة المرور"
+
+#: .\accounts\templates\accounts\emails\password_reset_email.html:12
+#: .\accounts\templates\accounts\emails\password_reset_email.txt:5
+#: .\accounts\templates\accounts\emails\verification_email.html:12
+#: .\accounts\templates\accounts\emails\verification_email.txt:5
+msgid "Hello"
+msgstr ""
+
+#: .\accounts\templates\accounts\emails\password_reset_email.html:14
+#: .\accounts\templates\accounts\emails\password_reset_email.txt:7
+msgid "You requested a password reset for your AI Knowledge Assistant account."
+msgstr ""
+
+#: .\accounts\templates\accounts\emails\password_reset_email.html:16
+msgid "To reset your password, please click the button below:"
+msgstr ""
+
+#: .\accounts\templates\accounts\emails\password_reset_email.html:23
+#: .\accounts\templates\accounts\password_reset_confirm.html:77
+msgid "Reset Password"
+msgstr "إعادة تعيين كلمة المرور"
+
+#: .\accounts\templates\accounts\emails\password_reset_email.html:30
+#: .\accounts\templates\accounts\emails\verification_email.html:30
+msgid "Or copy and paste this link into your browser:"
+msgstr ""
+
+#: .\accounts\templates\accounts\emails\password_reset_email.html:37
+#: .\accounts\templates\accounts\emails\password_reset_email.txt:13
+msgid ""
+"This link will expire after the validity period configured by the "
+"application."
+msgstr ""
+
+#: .\accounts\templates\accounts\emails\password_reset_email.html:41
+#: .\accounts\templates\accounts\emails\password_reset_email.txt:15
+msgid "If you did not request a password reset, please ignore this email."
+msgstr ""
+
+#: .\accounts\templates\accounts\emails\password_reset_email.html:45
+#: .\accounts\templates\accounts\emails\password_reset_email.txt:17
+#: .\accounts\templates\accounts\emails\verification_email.html:42
+#: .\accounts\templates\accounts\emails\verification_email.txt:17
+msgid "Thank you,"
+msgstr ""
+
+#: .\accounts\templates\accounts\emails\password_reset_email.html:46
+#: .\accounts\templates\accounts\emails\password_reset_email.txt:18
+#: .\accounts\templates\accounts\emails\verification_email.html:43
+#: .\accounts\templates\accounts\emails\verification_email.txt:18
+#, fuzzy
+#| msgid "AI Knowledge Assistant"
+msgid "AI Knowledge Assistant Team"
+msgstr "مساعد المعرفة الذكي"
+
+#: .\accounts\templates\accounts\emails\password_reset_email.txt:9
+msgid "To reset your password, please click the link below:"
+msgstr ""
+
+#: .\accounts\templates\accounts\emails\verification_email.html:7
+#: .\accounts\templates\accounts\emails\verification_email.html:10
+#: .\accounts\templates\accounts\emails\verification_email.txt:3
+#, fuzzy
+#| msgid "Enter your email"
+msgid "Verify your email address"
+msgstr "أدخل بريدك الإلكتروني"
+
+#: .\accounts\templates\accounts\emails\verification_email.html:14
+#: .\accounts\templates\accounts\emails\verification_email.txt:7
+msgid "Thank you for registering with AI Knowledge Assistant."
+msgstr ""
+
+#: .\accounts\templates\accounts\emails\verification_email.html:16
+msgid "To activate your account, please click the button below:"
+msgstr ""
+
+#: .\accounts\templates\accounts\emails\verification_email.html:23
+#, fuzzy
+#| msgid "Verification Email Sent"
+msgid "Verify Email Address"
+msgstr "تم إرسال رسالة التحقق"
+
+#: .\accounts\templates\accounts\emails\verification_email.html:35
+#: .\accounts\templates\accounts\emails\verification_email.txt:13
+msgid "This link will expire in 24 hours."
+msgstr ""
+
+#: .\accounts\templates\accounts\emails\verification_email.html:36
+#: .\accounts\templates\accounts\emails\verification_email.txt:15
+msgid "If you did not register for an account, please ignore this email."
+msgstr ""
+
+#: .\accounts\templates\accounts\emails\verification_email.txt:9
+msgid "To activate your account, please click the link below:"
+msgstr ""
+
+#: .\accounts\templates\accounts\login.html:4
+#: .\accounts\templates\accounts\login.html:16
+#: .\accounts\templates\accounts\login.html:70
+#: .\core\templates\core\base.html:85
+msgid "Login"
+msgstr "تسجيل الدخول"
+
+#: .\accounts\templates\accounts\login.html:21
+msgid "Invalid email or password. Please try again."
+msgstr "البريد الإلكتروني أو كلمة المرور غير صحيحة. يرجى المحاولة مرة أخرى."
+
+#: .\accounts\templates\accounts\login.html:22
+#: .\accounts\templates\accounts\password_reset_confirm.html:24
+#: .\accounts\templates\accounts\password_reset_confirm.html:31
+#: .\accounts\templates\accounts\password_reset_form.html:24
+#: .\accounts\templates\accounts\register.html:24
+#: .\conversations\templates\conversations\chat.html:70
+#: .\conversations\templates\conversations\chat.html:140
+#: .\core\templates\core\base.html:100 .\core\templates\core\dashboard.html:109
+#: .\knowledge\templates\knowledge\document_upload.html:48
+#: .\knowledge\templates\knowledge\knowledge_base_create.html:25
+msgid "Close"
+msgstr "إغلاق"
+
+#: .\accounts\templates\accounts\login.html:31
+#: .\accounts\templates\accounts\password_reset_form.html:33
+#: .\accounts\templates\accounts\register.html:33
+msgid "Email"
+msgstr "البريد الإلكتروني"
+
+#: .\accounts\templates\accounts\login.html:39
+#: .\accounts\templates\accounts\password_reset_form.html:41
+#: .\accounts\templates\accounts\register.html:41
+msgid "Enter your email"
+msgstr "أدخل بريدك الإلكتروني"
+
+#: .\accounts\templates\accounts\login.html:52
+#: .\accounts\templates\accounts\register.html:54
+msgid "Password"
+msgstr "كلمة المرور"
+
+#: .\accounts\templates\accounts\login.html:59
+#: .\accounts\templates\accounts\register.html:61
+msgid "Enter your password"
+msgstr "أدخل كلمة مرورك"
+
+#: .\accounts\templates\accounts\password_reset_complete.html:4
+#: .\accounts\templates\accounts\password_reset_complete.html:15
+msgid "Password Reset Complete"
+msgstr "اكتمل إعادة تعيين كلمة المرور"
+
+#: .\accounts\templates\accounts\password_reset_complete.html:17
+msgid "Password Changed Successfully"
+msgstr "تم تغيير كلمة المرور بنجاح"
+
+#: .\accounts\templates\accounts\password_reset_complete.html:19
+msgid ""
+"Your password has been reset. You can now log in with your new password."
+msgstr ""
+"تم إعادة تعيين كلمة المرور الخاصة بك. يمكنك الآن تسجيل الدخول باستخدام كلمتك "
+"المرور الجديدة."
+
+#: .\accounts\templates\accounts\password_reset_complete.html:22
+#: .\accounts\templates\accounts\password_reset_done.html:23
+#: .\accounts\templates\accounts\verify_email_sent.html:23
+msgid "Go to Login"
+msgstr "الذهاب إلى تسجيل الدخول"
+
+#: .\accounts\templates\accounts\password_reset_confirm.html:4
+#: .\accounts\templates\accounts\password_reset_confirm.html:16
+msgid "Set New Password"
+msgstr "تعيين كلمة مرور جديدة"
+
+#: .\accounts\templates\accounts\password_reset_confirm.html:30
+msgid ""
+"This password reset link is invalid or has expired. Please request a new one."
+msgstr ""
+"رابط إعادة تعيين كلمة المرور هذا غير صالح أو قد انتهت صلاحيته. يرجى طلب واحد "
+"جديد."
+
+#: .\accounts\templates\accounts\password_reset_confirm.html:39
+msgid "New Password"
+msgstr "كلمة مرور جديدة"
+
+#: .\accounts\templates\accounts\password_reset_confirm.html:46
+msgid "Enter your new password"
+msgstr "أدخل كلمتك المرور الجديدة"
+
+#: .\accounts\templates\accounts\password_reset_confirm.html:59
+msgid "Confirm New Password"
+msgstr "تأكيد كلمة المرور الجديدة"
+
+#: .\accounts\templates\accounts\password_reset_confirm.html:66
+msgid "Confirm your new password"
+msgstr "تأكيد كلمتك المرور الجديدة"
+
+#: .\accounts\templates\accounts\password_reset_done.html:4
+#: .\accounts\templates\accounts\password_reset_done.html:15
+msgid "Password Reset Email Sent"
+msgstr "تم إرسال رسالة إعادة تعيين كلمة المرور"
+
+#: .\accounts\templates\accounts\password_reset_done.html:17
+#: .\accounts\templates\accounts\verify_email_sent.html:17
+msgid "Check Your Email"
+msgstr "تحقق من بريدك الإلكتروني"
+
+#: .\accounts\templates\accounts\password_reset_done.html:19
+msgid ""
+"If an account exists with this email address, you will receive a password "
+"reset link."
+msgstr ""
+"إذا كان هناك حساب مرتبط بهذا البريد الإلكتروني، سيتم إرسال رابط إعادة تعيين "
+"كلمة المرور إليك."
+
+#: .\accounts\templates\accounts\password_reset_done.html:20
+msgid "Please open your inbox and click the link to reset your password."
+msgstr ""
+"يرجى فتح صندوق البريد الخاص بك والنقر على الرابط لإعادة تعيين كلمة مرورك."
+
+#: .\accounts\templates\accounts\password_reset_form.html:4
+#: .\accounts\templates\accounts\password_reset_form.html:16
+msgid "Forgot Password"
+msgstr "نسيت كلمة المرور"
+
+#: .\accounts\templates\accounts\password_reset_form.html:53
+msgid "Send Reset Link"
+msgstr "إرسال رابط إعادة التعيين"
+
+#: .\accounts\templates\accounts\password_reset_form.html:59
+msgid "Remember your password?"
+msgstr "تذكر كلمة مرورك؟"
+
+#: .\accounts\templates\accounts\password_reset_form.html:59
+#: .\accounts\templates\accounts\register.html:97
+msgid "Log in"
+msgstr "تسجيل الدخول"
+
+#: .\accounts\templates\accounts\register.html:4
+#: .\core\templates\core\base.html:86
+msgid "Register"
+msgstr "إنشاء حساب"
+
+#: .\accounts\templates\accounts\register.html:16
+#: .\accounts\templates\accounts\register.html:91
+msgid "Create Account"
+msgstr "إنشاء حساب"
+
+#: .\accounts\templates\accounts\register.html:73
+#, fuzzy
+#| msgid "Confirm New Password"
+msgid "Confirm Password"
+msgstr "تأكيد كلمة المرور الجديدة"
+
+#: .\accounts\templates\accounts\register.html:80
+#, fuzzy
+#| msgid "Confirm your new password"
+msgid "Confirm your password"
+msgstr "تأكيد كلمتك المرور الجديدة"
+
+#: .\accounts\templates\accounts\register.html:97
+msgid "Already have an account?"
+msgstr "هل لديك حساب بالفعل؟"
+
+#: .\accounts\templates\accounts\verify_email_sent.html:4
+#: .\accounts\templates\accounts\verify_email_sent.html:15
+msgid "Verification Email Sent"
+msgstr "تم إرسال رسالة التحقق"
+
+#: .\accounts\templates\accounts\verify_email_sent.html:19
+msgid "We have sent a verification link to your email address."
+msgstr "لقد أرسلنا رابط التحقق إلى بريدك الإلكتروني."
+
+#: .\accounts\templates\accounts\verify_email_sent.html:20
+msgid ""
+"Please open your inbox and click the verification link to activate your "
+"account before logging in."
+msgstr ""
+"يرجى فتح صندوق البريد الخاص بك والنقر على رابط التحقق لتفعيل حسابك قبل تسجيل "
+"الدخول."
+
+#: .\conversations\templates\conversations\chat.html:52
+#, fuzzy
+#| msgid "Toggle navigation"
+msgid "Toggle conversation list"
+msgstr "تبديل التنقل"
+
+#: .\conversations\templates\conversations\chat.html:58
+msgid "View KB"
+msgstr ""
+
+#: .\conversations\templates\conversations\chat.html:59
+#: .\core\templates\core\base.html:82
+msgid "Logout"
+msgstr ""
+
+#: .\conversations\templates\conversations\chat.html:69
+#: .\core\templates\core\dashboard.html:73
+#: .\core\templates\core\dashboard.html:78
+#: .\core\templates\core\dashboard.html:127
+#: .\core\templates\core\dashboard.html:129
+#: .\core\templates\core\dashboard.html:220
+msgid "Conversations"
+msgstr "المحادثات"
+
+#: .\conversations\templates\conversations\chat.html:77
+#, fuzzy
+#| msgid "Conversations"
+msgid "New Conversation"
+msgstr "المحادثات"
+
+#: .\conversations\templates\conversations\chat.html:90
+#, fuzzy
+#| msgid "View your conversations."
+msgid "No conversations yet."
+msgstr "عرض محادثاتك."
+
+#: .\conversations\templates\conversations\chat.html:91
+msgid "Start one by sending a message."
+msgstr ""
+
+#: .\conversations\templates\conversations\chat.html:101
+#, fuzzy
+#| msgid "View your conversations."
+msgid "Select a conversation"
+msgstr "عرض محادثاتك."
+
+#: .\conversations\templates\conversations\chat.html:104
+msgid "Archive"
+msgstr ""
+
+#: .\conversations\templates\conversations\chat.html:111
+msgid "Type a message to begin."
+msgstr ""
+
+#: .\conversations\templates\conversations\chat.html:122
+msgid "Type your message..."
+msgstr ""
+
+#: .\conversations\templates\conversations\chat.html:122
+msgid "Shift+Enter"
+msgstr ""
+
+#: .\conversations\templates\conversations\chat.html:122
+msgid "for new line"
+msgstr ""
+
+#: .\conversations\templates\conversations\chat.html:127
+#: .\conversations\templates\conversations\chat.html:189
+msgid "Send"
+msgstr ""
+
+#: .\conversations\templates\conversations\chat.html:133
+#, fuzzy
+#| msgid "Agents"
+msgid "Agent mode"
+msgstr "الوكلاء"
+
+#: .\conversations\templates\conversations\chat.html:135
+msgid "Agent mode ON"
+msgstr ""
+
+#: .\conversations\templates\conversations\chat.html:223
+#, fuzzy
+#| msgid "View your conversations."
+msgid "Failed to load conversation."
+msgstr "عرض محادثاتك."
+
+#: .\conversations\templates\conversations\chat.html:279
+msgid "Tool calls"
+msgstr ""
+
+#: .\conversations\templates\conversations\chat.html:315
+msgid "Source"
+msgstr ""
+
+#: .\conversations\templates\conversations\chat.html:319
+msgid "Sources"
+msgstr ""
+
+#: .\conversations\templates\conversations\chat.html:393
+#, fuzzy
+#| msgid "View your conversations."
+msgid "Failed to create conversation."
+msgstr "عرض محادثاتك."
+
 #: .\core\templates\core\base.html:38
 msgid "Toggle navigation"
 msgstr "تبديل التنقل"
 
 #: .\core\templates\core\base.html:45 .\core\templates\core\home.html:4
+#: .\knowledge\templates\knowledge\document_upload.html:11
+#: .\knowledge\templates\knowledge\knowledge_base_detail.html:11
+#: .\knowledge\templates\knowledge\knowledge_base_list.html:17
 msgid "Home"
 msgstr "الرئيسية"
 
@@ -30,25 +422,178 @@ msgstr "الرئيسية"
 msgid "Features"
 msgstr "الميزات"
 
-#: .\core\templates\core\base.html:51
+#: .\core\templates\core\base.html:51 .\core\templates\core\home.html:109
 msgid "About"
 msgstr "عن النظام"
 
-#: .\core\templates\core\base.html:84
-msgid "Close"
-msgstr "إغلاق"
+#: .\core\templates\core\base.html:55 .\core\templates\core\dashboard.html:4
+#: .\core\templates\core\dashboard.html:35
+#: .\core\templates\core\dashboard.html:108
+#: .\core\templates\core\dashboard.html:114
+#: .\core\templates\core\dashboard.html:149 .\core\templates\core\home.html:191
+msgid "Dashboard"
+msgstr "لوحة التحكم"
 
-#: .\core\templates\core\base.html:101 .\core\templates\core\home.html:17
+#: .\core\templates\core\base.html:117 .\core\templates\core\home.html:17
 msgid "AI Knowledge Assistant"
 msgstr "مساعد المعرفة الذكي"
 
-#: .\core\templates\core\base.html:101
+#: .\core\templates\core\base.html:117
 msgid "All rights reserved."
 msgstr "جميع الحقوق محفوظة."
 
-#: .\core\templates\core\base.html:106
+#: .\core\templates\core\base.html:122
 msgid "SaaS platform built with Django and Bootstrap 5."
 msgstr "نظام أساسي تم إنشاؤه باستخدام Django و Bootstrap 5."
+
+#: .\core\templates\core\dashboard.html:18
+msgid "Toggle sidebar"
+msgstr "تبديل الشريط الجانبي"
+
+#: .\core\templates\core\dashboard.html:43
+#: .\core\templates\core\dashboard.html:48
+#: .\core\templates\core\dashboard.html:117
+#: .\core\templates\core\dashboard.html:119
+#, fuzzy
+#| msgid "Knowledge Bases"
+msgid "Knowledge Base"
+msgstr "قواعد المعرفة"
+
+#: .\core\templates\core\dashboard.html:49
+#: .\core\templates\core\dashboard.html:64
+#: .\core\templates\core\dashboard.html:79
+#: .\core\templates\core\dashboard.html:94
+#: .\core\templates\core\dashboard.html:100
+#: .\core\templates\core\dashboard.html:119
+#: .\core\templates\core\dashboard.html:124
+#: .\core\templates\core\dashboard.html:129
+#: .\core\templates\core\dashboard.html:134
+#: .\core\templates\core\dashboard.html:136 .\core\templates\core\home.html:59
+#: .\core\templates\core\home.html:77 .\core\templates\core\home.html:96
+msgid "Coming Soon"
+msgstr "قريباً"
+
+#: .\core\templates\core\dashboard.html:58
+#: .\core\templates\core\dashboard.html:63
+#: .\core\templates\core\dashboard.html:122
+#: .\core\templates\core\dashboard.html:124
+#: .\core\templates\core\dashboard.html:202
+#: .\knowledge\templates\knowledge\knowledge_base_detail.html:4
+#: .\knowledge\templates\knowledge\knowledge_base_detail.html:49
+msgid "Documents"
+msgstr "المستندات"
+
+#: .\core\templates\core\dashboard.html:88
+#: .\core\templates\core\dashboard.html:93
+#: .\core\templates\core\dashboard.html:132
+#: .\core\templates\core\dashboard.html:134
+#: .\core\templates\core\dashboard.html:238
+msgid "Agents"
+msgstr "الوكلاء"
+
+#: .\core\templates\core\dashboard.html:99
+#: .\core\templates\core\dashboard.html:136
+msgid "Approvals"
+msgstr "الموافقات"
+
+#: .\core\templates\core\dashboard.html:151
+#, python-format
+msgid ""
+"\n"
+"                                        Welcome back, %(email)s.\n"
+"                                    "
+msgstr ""
+"\n"
+"                                        أهلاً بعودتك، %(email)s.\n"
+"                                    "
+
+#: .\core\templates\core\dashboard.html:162
+msgid "Overview"
+msgstr "نظرة عامة"
+
+#: .\core\templates\core\dashboard.html:169
+msgid "Workspaces"
+msgstr "مساحات العمل"
+
+#: .\core\templates\core\dashboard.html:184
+#: .\knowledge\templates\knowledge\knowledge_base_list.html:4
+#: .\knowledge\templates\knowledge\knowledge_base_list.html:10
+msgid "Knowledge Bases"
+msgstr "قواعد المعرفة"
+
+#: .\core\templates\core\dashboard.html:185
+#: .\core\templates\core\dashboard.html:203
+#: .\core\templates\core\dashboard.html:221
+#: .\core\templates\core\dashboard.html:239
+#: .\core\templates\core\dashboard.html:257
+msgid "Unavailable"
+msgstr "غير متوفر"
+
+#: .\core\templates\core\dashboard.html:192
+#: .\core\templates\core\dashboard.html:210
+#: .\core\templates\core\dashboard.html:228
+#: .\core\templates\core\dashboard.html:246
+#: .\core\templates\core\dashboard.html:264
+msgid "Metric unavailable in this environment."
+msgstr "هذا المقياس غير متوفر في هذه البيئة."
+
+#: .\core\templates\core\dashboard.html:256
+msgid "Pending Approvals"
+msgstr "الموافقات المعلقة"
+
+#: .\core\templates\core\dashboard.html:275
+msgid "Document Status"
+msgstr "حالة المستندات"
+
+#: .\core\templates\core\dashboard.html:294
+msgid "Recent Activity"
+msgstr "النشاط الأخير"
+
+#: .\core\templates\core\dashboard.html:303
+msgid "Type"
+msgstr "النوع"
+
+#: .\core\templates\core\dashboard.html:304
+msgid "Item"
+msgstr "العنصر"
+
+#: .\core\templates\core\dashboard.html:305
+msgid "Context"
+msgstr "السياق"
+
+#: .\core\templates\core\dashboard.html:306
+msgid "Time"
+msgstr "الوقت"
+
+#: .\core\templates\core\dashboard.html:307
+#: .\knowledge\templates\knowledge\knowledge_base_detail.html:58
+msgid "Status"
+msgstr "الحالة"
+
+#: .\core\templates\core\dashboard.html:336
+msgid "No recent activity."
+msgstr "لا يوجد نشاط حديث."
+
+#: .\core\templates\core\dashboard.html:337
+msgid "Activity will appear here as you use the platform."
+msgstr "سيظهر النشاط هنا عند استخدام المنصة."
+
+#: .\core\templates\core\dashboard.html:347
+msgid "Your Workspaces"
+msgstr "مساحات العمل الخاصة بك"
+
+#: .\core\templates\core\dashboard.html:355
+msgid "Active"
+msgstr "نشط"
+
+#: .\core\templates\core\dashboard.html:355
+msgid "Inactive"
+msgstr "غير نشط"
+
+#: .\core\templates\core\dashboard.html:363
+#: .\core\templates\core\dashboard.html:367
+msgid "Open Knowledge Base"
+msgstr "فتح قاعدة المعرفة"
 
 #: .\core\templates\core\home.html:14
 msgid "Platform"
@@ -58,7 +603,7 @@ msgstr "نظام أساسي"
 msgid "Advanced AI-powered knowledge management platform."
 msgstr "منصة متقدمة لإدارة المعرفة المدعومة بالذكاء الاصطناعي."
 
-#: .\core\templates\core\home.html:24 .\core\templates\core\home.html:107
+#: .\core\templates\core\home.html:24 .\core\templates\core\home.html:177
 msgid "Get Started"
 msgstr "ابدأ الآن"
 
@@ -81,11 +626,6 @@ msgstr "إدارة المعرفة"
 msgid "Feature under development. Coming soon."
 msgstr "ميزة قيد التطوير. سيتم الإعلان عنها قريباً."
 
-#: .\core\templates\core\home.html:59 .\core\templates\core\home.html:77
-#: .\core\templates\core\home.html:96
-msgid "Coming Soon"
-msgstr "قريباً"
-
 #: .\core\templates\core\home.html:72
 msgid "Smart Search"
 msgstr "البحث الذكي"
@@ -94,15 +634,226 @@ msgstr "البحث الذكي"
 msgid "Interactive Assistant"
 msgstr "مساعد تفاعلي"
 
-#: .\core\templates\core\home.html:109
+#: .\core\templates\core\home.html:111
+msgid "Learn more about the AI Knowledge Assistant platform and its mission."
+msgstr "تعرف على منصة مساعد المعرفة الذكي ومهمتها."
+
+#: .\core\templates\core\home.html:119
+msgid "Our Mission"
+msgstr "مهمتنا"
+
+#: .\core\templates\core\home.html:121
+msgid ""
+"AI Knowledge Assistant is a modern SaaS platform designed to help teams "
+"organize, search, and retrieve knowledge effortlessly using AI-powered "
+"semantic search and RAG (Retrieval-Augmented Generation) technology."
+msgstr ""
+"مساعد المعرفة الذكي هو نظام أساسي حديث (SaaS) مصمم لمساعدة الفرق على تنظيم "
+"والبحث واسترجاع المعرفة بسهولة باستخدام تقنيات البحث الدلالي المدعومة "
+"بالذكاء الاصطناعي وتقنية RAG (توليد معزز بالاسترجاع)."
+
+#: .\core\templates\core\home.html:123
+msgid "Key Capabilities"
+msgstr "القدرات الرئيسية"
+
+#: .\core\templates\core\home.html:127
+msgid "Multi-tenant organization and workspace management"
+msgstr "إدارة المنظمات ومساحات العمل متعددة المستأجرين"
+
+#: .\core\templates\core\home.html:131
+msgid "Document upload and processing (PDF, TXT, Markdown)"
+msgstr "رفع ومعالجة المستندات (PDF, TXT, Markdown)"
+
+#: .\core\templates\core\home.html:135
+msgid "Semantic search with pgvector embeddings"
+msgstr "البحث الدلالي باستخدام تضمينات pgvector"
+
+#: .\core\templates\core\home.html:139
+msgid "RAG-powered conversational assistant"
+msgstr "مساعد محادثات مدعوم بـ RAG"
+
+#: .\core\templates\core\home.html:143
+msgid "Agent-based tool execution with approval workflows"
+msgstr "تنفيذ الأدوات القائمة على الوكلاء مع سير عمل الموافقات"
+
+#: .\core\templates\core\home.html:157
+msgid "Built with Modern Stack"
+msgstr "مبنية باستخدام مجموعة تقنيات حديثة"
+
+#: .\core\templates\core\home.html:159
+msgid ""
+"Django 5, PostgreSQL with pgvector, OpenAI API, Bootstrap 5, and Gunicorn."
+msgstr "Django 5, PostgreSQL مع pgvector, OpenAI API, Bootstrap 5, و Gunicorn."
+
+#: .\core\templates\core\home.html:162
+msgid "Django"
+msgstr "Django"
+
+#: .\core\templates\core\home.html:163
+msgid "PostgreSQL"
+msgstr "PostgreSQL"
+
+#: .\core\templates\core\home.html:164
+msgid "pgvector"
+msgstr "pgvector"
+
+#: .\core\templates\core\home.html:165
+msgid "OpenAI"
+msgstr "OpenAI"
+
+#: .\core\templates\core\home.html:166
+msgid "Bootstrap 5"
+msgstr "Bootstrap 5"
+
+#: .\core\templates\core\home.html:179
 msgid ""
 "Registration and login features under development. Please check back soon."
 msgstr "ميزة التسجيل والدخول قيد التطوير. يرجى العودة لاحقاً."
 
-#: .\core\templates\core\home.html:121
-msgid "Dashboard"
-msgstr "لوحة التحكم"
-
-#: .\core\templates\core\home.html:123
+#: .\core\templates\core\home.html:193
 msgid "Feature under development."
 msgstr "ميزة قيد التطوير."
+
+#: .\knowledge\templates\knowledge\document_upload.html:4
+#: .\knowledge\templates\knowledge\document_upload.html:27
+#: .\knowledge\templates\knowledge\document_upload.html:33
+#: .\knowledge\templates\knowledge\knowledge_base_detail.html:35
+#, fuzzy
+#| msgid "Open Documents"
+msgid "Upload Document"
+msgstr "فتح المستندات"
+
+#: .\knowledge\templates\knowledge\document_upload.html:40
+#, fuzzy
+#| msgid "Knowledge Bases"
+msgid "Back to Knowledge Base"
+msgstr "قواعد المعرفة"
+
+#: .\knowledge\templates\knowledge\document_upload.html:58
+msgid "Select File"
+msgstr ""
+
+#: .\knowledge\templates\knowledge\document_upload.html:72
+msgid "Allowed formats:"
+msgstr ""
+
+#: .\knowledge\templates\knowledge\document_upload.html:72
+msgid "Maximum size:"
+msgstr ""
+
+#: .\knowledge\templates\knowledge\document_upload.html:84
+msgid "Upload"
+msgstr ""
+
+#: .\knowledge\templates\knowledge\document_upload.html:90
+#: .\knowledge\templates\knowledge\knowledge_base_create.html:100
+msgid "Cancel"
+msgstr ""
+
+#: .\knowledge\templates\knowledge\knowledge_base_create.html:4
+#: .\knowledge\templates\knowledge\knowledge_base_create.html:10
+#: .\knowledge\templates\knowledge\knowledge_base_create.html:94
+#, fuzzy
+#| msgid "Open Knowledge Base"
+msgid "Create Knowledge Base"
+msgstr "فتح قاعدة المعرفة"
+
+#: .\knowledge\templates\knowledge\knowledge_base_create.html:17
+#: .\knowledge\templates\knowledge\knowledge_base_detail.html:42
+#, fuzzy
+#| msgid "Knowledge Bases"
+msgid "Back to Knowledge Bases"
+msgstr "قواعد المعرفة"
+
+#: .\knowledge\templates\knowledge\knowledge_base_create.html:35
+#: .\knowledge\templates\knowledge\knowledge_base_list.html:28
+msgid "Name"
+msgstr ""
+
+#: .\knowledge\templates\knowledge\knowledge_base_create.html:53
+#: .\knowledge\templates\knowledge\knowledge_base_list.html:29
+msgid "Slug"
+msgstr ""
+
+#: .\knowledge\templates\knowledge\knowledge_base_create.html:68
+msgid "Unique within this workspace."
+msgstr ""
+
+#: .\knowledge\templates\knowledge\knowledge_base_create.html:72
+#: .\knowledge\templates\knowledge\knowledge_base_list.html:30
+msgid "Description"
+msgstr ""
+
+#: .\knowledge\templates\knowledge\knowledge_base_detail.html:57
+msgid "File Name"
+msgstr ""
+
+#: .\knowledge\templates\knowledge\knowledge_base_detail.html:59
+msgid "Size"
+msgstr ""
+
+#: .\knowledge\templates\knowledge\knowledge_base_detail.html:60
+msgid "Uploaded"
+msgstr ""
+
+#: .\knowledge\templates\knowledge\knowledge_base_detail.html:101
+#, fuzzy
+#| msgid "Document uploaded"
+msgid "No documents uploaded yet."
+msgstr "تم رفع مستند"
+
+#: .\knowledge\templates\knowledge\knowledge_base_list.html:31
+msgid "Created"
+msgstr ""
+
+#: .\knowledge\templates\knowledge\knowledge_base_list.html:57
+msgid "No knowledge bases found in this workspace."
+msgstr ""
+
+#~ msgid "Metrics"
+#~ msgstr "المقاييس"
+
+#~ msgid "Placeholder for Phase 2 metrics."
+#~ msgstr "مساحة مخصصة للمقاييس في المرحلة 2."
+
+#~ msgid "Activity feed will appear here in Phase 2."
+#~ msgstr "سيظهر موجز النشاط هنا في المرحلة 2."
+
+#~ msgid "Quick Navigation"
+#~ msgstr "التنقل السريع"
+
+#~ msgid "Welcome back, %(email)s."
+#~ msgstr "أهلاً بعودتك، %(email)s."
+
+#~ msgid "Manage your knowledge bases."
+#~ msgstr "إدارة قواعد معرفتك."
+
+#~ msgid "Upload and process documents."
+#~ msgstr "رفع ومعالجة المستندات."
+
+#~ msgid "Manage AI agents."
+#~ msgstr "إدارة الوكلاء الذكاء الاصطناعي."
+
+#~ msgid "Review agent approvals."
+#~ msgstr "مراجعة موافقات الوكلاء."
+
+#~ msgid "Open Conversations"
+#~ msgstr "فتح المحادثات"
+
+#~ msgid "Open Agents"
+#~ msgstr "فتح الوكلاء"
+
+#~ msgid "Open Approvals"
+#~ msgstr "فتح الموافقات"
+
+#~ msgid "placeholder link"
+#~ msgstr "رابط مؤقت"
+
+#~ msgid "Conversation updated"
+#~ msgstr "تم تحديث المحادثة"
+
+#~ msgid "Agent execution"
+#~ msgstr "تنفيذ الوكيل"
+
+#~ msgid "Pending approval"
+#~ msgstr "موافقة معلقة"

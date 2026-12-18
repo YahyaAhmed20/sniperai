@@ -5,6 +5,8 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 
+from pgvector.django import HnswIndex, VectorField
+
 
 ALLOWED_DOCUMENT_EXTENSIONS = {".pdf", ".txt", ".md"}
 
@@ -274,3 +276,41 @@ class DocumentChunk(models.Model):
 
     def __str__(self):
         return f"Chunk {self.chunk_index} in run {self.index_run_id}"
+
+
+class DocumentChunkVector(models.Model):
+    """One embedding vector for one DocumentChunk within a DocumentIndexRun.
+
+    The vector is stored separately from DocumentChunk to keep indexing runs
+    independent and to support reindexing without mutating existing chunks.
+    DocumentIndexRun remains the single source of truth for
+    embedding_provider / embedding_model / embedding_dimensions; this model
+    stores only the vector for the current approved configuration
+    (text-embedding-3-small, 1536 dimensions).
+    """
+
+    chunk = models.OneToOneField(
+        DocumentChunk,
+        on_delete=models.CASCADE,
+        related_name="vector_record",
+        help_text="The text chunk this embedding vector belongs to.",
+    )
+    embedding = VectorField(dimensions=1536)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "document chunk vector"
+        verbose_name_plural = "document chunk vectors"
+        ordering = ["chunk__index_run", "chunk__chunk_index"]
+        indexes = [
+            HnswIndex(
+                fields=["embedding"],
+                name="kb_dcv_emb_cosine_hnsw",
+                opclasses=["vector_cosine_ops"],
+                m=16,
+                ef_construction=64,
+            ),
+        ]
+
+    def __str__(self):
+        return f"Vector for chunk {self.chunk_id} (run {self.chunk.index_run_id})"

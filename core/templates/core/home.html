@@ -102,6 +102,76 @@
         </div>
     </section>
 
+    <section id="about" class="py-5 bg-light">
+        <div class="container">
+            <div class="row mb-5">
+                <div class="col-lg-8 mx-auto text-center">
+                    <h2 class="section-title fw-bold mb-3">{% translate 'About' %}</h2>
+                    <p class="text-muted">
+                        {% translate 'Learn more about the AI Knowledge Assistant platform and its mission.' %}
+                    </p>
+                </div>
+            </div>
+            <div class="row g-4 align-items-center">
+                <div class="col-lg-6">
+                    <div class="card border-0 shadow-sm h-100">
+                        <div class="card-body p-0 p-lg-4">
+                            <h3 class="fw-bold mb-3">{% translate 'Our Mission' %}</h3>
+                            <p class="text-muted mb-4">
+                                {% translate 'AI Knowledge Assistant is a modern SaaS platform designed to help teams organize, search, and retrieve knowledge effortlessly using AI-powered semantic search and RAG (Retrieval-Augmented Generation) technology.' %}
+                            </p>
+                            <h3 class="fw-bold mb-3">{% translate 'Key Capabilities' %}</h3>
+                            <ul class="list-unstyled mb-0">
+                                <li class="mb-2">
+                                    <i class="bi bi-check2 text-success me-2"></i>
+                                    {% translate 'Multi-tenant organization and workspace management' %}
+                                </li>
+                                <li class="mb-2">
+                                    <i class="bi bi-check2 text-success me-2"></i>
+                                    {% translate 'Document upload and processing (PDF, TXT, Markdown)' %}
+                                </li>
+                                <li class="mb-2">
+                                    <i class="bi bi-check2 text-success me-2"></i>
+                                    {% translate 'Semantic search with pgvector embeddings' %}
+                                </li>
+                                <li class="mb-2">
+                                    <i class="bi bi-check2 text-success me-2"></i>
+                                    {% translate 'RAG-powered conversational assistant' %}
+                                </li>
+                                <li class="mb-2">
+                                    <i class="bi bi-check2 text-success me-2"></i>
+                                    {% translate 'Agent-based tool execution with approval workflows' %}
+                                </li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-lg-6">
+                    <div class="card border-0 shadow-sm h-100 bg-primary text-white">
+                        <div class="card-body p-4 p-lg-5 text-center">
+                            <div class="feature-icon mb-4" style="color: rgba(255,255,255,0.9);">
+                                <svg class="bi bi-info-circle-fill" width="64" height="64" fill="currentColor" viewBox="0 0 16 16">
+                                    <path d="M8 16A8 8 0 1 0 8 0a8 8 0 0 0 8 8zm.53-9.46l-1 1.333c-.745.993-1.147 1.533-1.147 1.853a.8.8 0 1 1-1.6 0c0-.32.402-.86 1.147-1.853zm-.39 5.69c-.584 0-1.009-.392-1.009-.907 0-.514.425-.907 1.009-.907.584 0 1.009.392 1.009.907 0 .515-.425.907-1.009.907"/>
+                                </svg>
+                            </div>
+                            <h3 class="fw-bold mb-3">{% translate 'Built with Modern Stack' %}</h3>
+                            <p class="text-white-50 mb-4">
+                                {% translate 'Django 5, PostgreSQL with pgvector, OpenAI API, Bootstrap 5, and Gunicorn.' %}
+                            </p>
+                            <div class="d-flex justify-content-center gap-3">
+                                <span class="badge bg-light text-primary">{% translate 'Django' %}</span>
+                                <span class="badge bg-light text-primary">{% translate 'PostgreSQL' %}</span>
+                                <span class="badge bg-light text-primary">{% translate 'pgvector' %}</span>
+                                <span class="badge bg-light text-primary">{% translate 'OpenAI' %}</span>
+                                <span class="badge bg-light text-primary">{% translate 'Bootstrap 5' %}</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
     <section id="get-started" class="py-5 text-center bg-white">
         <div class="container">
             <h2 class="fw-bold mb-4">{% translate 'Get Started' %}</h2>

@@ -1,3 +1,4 @@
+import logging
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.views import PasswordResetConfirmView
@@ -6,6 +7,8 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import urlsafe_base64_decode
+
+logger = logging.getLogger(__name__)
 
 from .forms import RegistrationForm
 from .models import EmailVerificationToken, User
@@ -32,6 +35,7 @@ def register(request):
             except Exception:
                 # If email sending fails, the user remains is_active=False and is_verified=False.
                 # The account is not activated.
+                logger.exception("Registration failed during account creation or email verification")
                 messages.error(
                     request,
                     'Registration failed. Please try again later.'

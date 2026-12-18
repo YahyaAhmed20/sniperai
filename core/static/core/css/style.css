@@ -152,3 +152,94 @@ footer {
 [dir="rtl"] .text-md-end {
     text-align: left !important;
 }
+
+/* Dashboard specific styles */
+.dashboard-container {
+    display: flex;
+    position: relative;
+    min-height: calc(100vh - 70px);
+}
+
+.dashboard-sidebar {
+    width: 260px;
+    flex-shrink: 0;
+}
+
+.dashboard-main {
+    flex: 1;
+    transition: margin-left 0.3s ease;
+    padding-top: 1rem;
+}
+
+[dir="rtl"] .dashboard-sidebar {
+    margin-left: auto !important;
+}
+
+.stat-card {
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.stat-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 0.75rem 1.25rem rgba(0, 0, 0, 0.08);
+}
+
+.stat-icon {
+    width: 36px;
+    height: 36px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.stat-icon i {
+    font-size: 1rem;
+}
+
+.activity-icon {
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.85rem;
+}
+
+/* RTL adjustments for dashboard */
+[dir="rtl"] .activity-icon {
+    margin-left: 0.5rem;
+}
+
+[dir="ltr"] .activity-icon {
+    margin-right: 0.5rem;
+}
+
+[dir="rtl"] .stat-card .d-flex.justify-content-between {
+    flex-direction: row-reverse;
+}
+
+[dir="rtl"] .table th,
+[dir="rtl"] .table td {
+    text-align: right;
+}
+
+/* Ensure mobile offcanvas does not participate in flex layout */
+#dashboardSidebarMobile {
+    position: fixed;
+}
+
+/* Sidebar brand: render LTR, no truncation, no separated duplicate AI icon */
+.dashboard-sidebar .brand-name {
+    direction: ltr;
+    unicode-bidi: bidi-override;
+    white-space: nowrap;
+    display: block;
+}
+
+.dashboard-sidebar .brand-icon {
+    display: none;
+}
+
+.dashboard-sidebar .d-flex.align-items-center {
+    flex-wrap: nowrap;
+}

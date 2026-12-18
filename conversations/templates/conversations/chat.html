@@ -1,0 +1,862 @@
+{% extends 'core/base.html' %}
+{% load i18n static %}
+
+{% block title %}{{ knowledge_base.name }} - Chat{% endblock %}
+
+{% block extra_head %}
+<style>
+    html, body { height: 100%; }
+    body { display: flex; flex-direction: column; }
+    .main-wrap { flex: 1; display: flex; overflow: hidden; }
+    .sidebar { width: 320px; border-right: 1px solid #dee2e6; display: flex; flex-direction: column; overflow-y: auto; background: #f8f9fa; }
+    .chat-area { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    .messages-container { flex: 1; overflow-y: auto; padding: 1.5rem; display: flex; flex-direction: column; gap: 1rem; background: #ffffff; }
+    .message { max-width: 75%; padding: 0.75rem 1rem; border-radius: 0.75rem; line-height: 1.6; display: flex; flex-direction: column; gap: 0.5rem; }
+    .message.user { align-self: flex-end; background: #0d6efd; color: #fff; border-bottom-right-radius: 0.25rem; text-align: left; }
+    .message.assistant { align-self: flex-start; background: #f1f3f5; color: #212529; border-bottom-left-radius: 0.25rem; text-align: left; }
+    .message-meta { font-size: 0.75rem; opacity: 0.7; margin-top: 0.25rem; display: block; align-self: flex-end; }
+    .message-content { flex: 1; }
+    .message-content p { margin: 0 0 0.75rem 0; }
+    .message-content p:last-child { margin-bottom: 0; }
+    .message-content ul, .message-content ol { margin: 0.5rem 0 0.75rem 0; padding-left: 1.5rem; }
+    .message-content li { margin: 0.25rem 0; }
+    .message-content h1, .message-content h2, .message-content h3, .message-content h4, .message-content h5, .message-content h6 { margin: 1rem 0 0.5rem 0; font-weight: 600; line-height: 1.3; }
+    .message-content h1 { font-size: 1.5rem; }
+    .message-content h2 { font-size: 1.35rem; }
+    .message-content h3 { font-size: 1.2rem; }
+    .message-content h4 { font-size: 1.1rem; }
+    .message-content h5 { font-size: 1rem; }
+    .message-content h6 { font-size: 1rem; opacity: 0.9; }
+    .message-content strong { font-weight: 700; }
+    .message-content em { font-style: italic; }
+    .message-content code { background: rgba(0,0,0,0.15); padding: 0.15rem 0.35rem; border-radius: 0.25rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+    .message-content a { color: #0d6efd; text-decoration: underline; word-break: break-all; }
+    .message.user .message-content a { color: #ffffff; text-decoration: underline; }
+    .compose { padding: 1rem; border-top: 1px solid #dee2e6; background: #f8f9fa; }
+    .form-control-lg { min-height: 3.5rem; resize: vertical; }
+    .btn-send { min-height: 3.5rem; }
+    .empty-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: #6c757d; }
+    .conv-item { padding: 0.75rem 1rem; cursor: pointer; border-bottom: 1px solid #dee2e6; transition: background 0.15s; }
+    .conv-item:hover { background: #e9ecef; }
+    .conv-item.active { background: #0d6efd; color: #fff; }
+    .conv-item.active .conv-text, .conv-item.active .conv-time { color: #fff; }
+    .conv-item .conv-delete {
+        display: inline-block;
+        margin-left: auto;
+        padding: 0.2rem 0.4rem;
+        font-size: 0.7rem;
+        color: #dc3545;
+        background: transparent;
+        border: 1px solid #dc3545;
+        border-radius: 0.25rem;
+        cursor: pointer;
+    }
+    .conv-item .conv-delete:hover { background: #dc3545; color: #fff; }
+    .conv-text { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .conv-time { font-size: 0.75rem; opacity: 0.7; display: block; margin-top: 0.15rem; }
+    .btn-new-conv { width: 100%; border-radius: 0; }
+    .loading-spinner { display: none; width: 1rem; height: 1rem; border: 2px solid #f3f3f3; border-top: 2px solid #0d6efd; border-radius: 50%; animation: spin 1s linear infinite; margin: 0 auto 1rem; }
+    @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    .message-sources { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid rgba(0,0,0,0.12); }
+    .message-sources .sources-title { font-size: 0.8rem; font-weight: 600; display: block; margin-bottom: 0.4rem; opacity: 0.8; }
+    .source-item { font-size: 0.85rem; margin: 0.25rem 0; padding: 0.4rem 0.6rem; background: rgba(0,0,0,0.04); border-radius: 0.375rem; border-left: 3px solid #0d6efd; display: flex; flex-direction: column; gap: 0.15rem; }
+    .source-item .source-doc { font-weight: 600; }
+    .source-item .source-meta { font-size: 0.78rem; opacity: 0.75; white-space: nowrap; }
+    .alert-dismissible { padding: 0.75rem 1rem; margin-bottom: 1rem; }
+    .agent-tool-calls { font-size: 0.8rem; margin-top: 0.5rem; padding: 0.5rem; background: #eef2f7; border-radius: 0.375rem; border-left: 3px solid #0d6efd; }
+    .agent-iterations { font-size: 0.75rem; color: #6c757d; margin-top: 0.25rem; }
+    .overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); z-index: 1050; display: none; }
+    .code-block { margin: 0.5rem 0; border: 1px solid rgba(0,0,0,0.12); border-radius: 0.5rem; overflow: hidden; background: #0d1117; position: relative; }
+    .code-block pre { margin: 0; padding: 0.75rem 1rem; overflow-x: auto; line-height: 1.45; }
+    .code-block pre code { background: transparent; padding: 0; color: #c9d1d9; font-size: 0.85rem; white-space: pre-wrap; }
+    .code-block .btn-copy {
+        position: absolute; top: 0.45rem; right: 0.5rem; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: #fff; border-radius: 0.25rem; padding: 0.15rem 0.5rem; font-size: 0.7rem; cursor: pointer;
+    }
+    .code-block .btn-copy:hover { background: rgba(255,255,255,0.2); }
+    @media (max-width: 768px) {
+        .sidebar { position: fixed; top: 0; left: 0; bottom: 0; width: 280px; z-index: 1055; transform: translateX(-100%); transition: transform 0.3s ease; }
+        .sidebar.open { transform: translateX(0); }
+        .chat-area { width: 100%; }
+        .main-wrap { flex-direction: column; }
+        .btn-toggle-sidebar { display: block; }
+        .message { max-width: 85%; }
+    }
+    @media (min-width: 769px) {
+        .btn-toggle-sidebar { display: none; }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<nav class="navbar navbar-dark bg-dark px-3">
+    <button class="btn btn-sm btn-outline-light me-2 btn-toggle-sidebar" id="btnToggleSidebar" aria-label="{% translate 'Toggle conversation list' %}">
+        <span class="navbar-toggler-icon"></span>
+    </button>
+    <span class="navbar-brand mb-0">AI Knowledge Assistant</span>
+    <span class="navbar-text ms-auto me-3">
+        <strong>{{ knowledge_base.name }}</strong>
+    <a href="{% url 'knowledge:detail' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug %}" class="btn btn-sm btn-outline-light ms-2">{% translate 'View KB' %}</a>
+    <a href="{% url 'accounts:logout' %}" class="btn btn-sm btn-outline-light">{% translate 'Logout' %}</a>
+</span>
+</nav>
+
+<div class="overlay" id="overlay"></div>
+
+<div class="main-wrap">
+    <!-- Sidebar: Conversation List -->
+    <aside class="sidebar" id="sidebar">
+        <div class="p-3 border-bottom d-flex justify-content-between align-items-center">
+            <h6 class="mb-0">{% translate 'Conversations' %}</h6>
+            <button class="btn-close" id="btnCloseSidebar" aria-label="{% translate 'Close' %}"></button>
+        </div>
+        <div class="p-2">
+            <small class="text-muted d-block mb-2">{{ knowledge_base.name }}</small>
+        </div>
+        {% csrf_token %}
+        {% if can_write %}
+        <button type="button" class="btn btn-sm btn-primary btn-new-conv mb-3 w-100" id="btnNewConv">
+            + {% translate 'New Conversation' %}
+        </button>
+        {% endif %}
+        <div class="flex-fill overflow-y-auto" id="convList">
+            {% if conversations %}
+                {% for conv in conversations %}
+                <div class="conv-item{% if forloop.first %} active{% endif %}" data-id="{{ conv.id }}" data-title="{{ conv.title|escapejs }}">
+                    <span class="conv-text">{{ conv.title }}</span>
+                    <span class="conv-time">{{ conv.updated_at }}</span>
+                    <button type="button" class="conv-delete" title="{% translate 'Delete conversation' %}" data-id="{{ conv.id }}">×</button>
+                </div>
+                {% endfor %}
+            {% else %}
+                <div class="empty-state p-3">
+                    <p class="mb-0">{% translate 'No conversations yet.' %}</p>
+                    {% if can_write %}<p class="text-muted mb-0">{% translate 'Start one by sending a message.' %}</p>{% endif %}
+                </div>
+            {% endif %}
+        </div>
+    </aside>
+
+    <!-- Chat Area -->
+    <section class="chat-area">
+        <header class="bg-white border-bottom p-3 d-flex justify-content-between align-items-center">
+            <h6 class="mb-0">
+                {% if conversations|first %}{{ conversations.first.title }}{% else %}{% translate 'Select a conversation' %}{% endif %}
+            </h6>
+            {% if can_write %}
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="btnArchive" style="display:none;">{% translate 'Archive' %}</button>
+            {% endif %}
+        </header>
+
+        <div class="messages-container" id="messagesContainer">
+            <div class="empty-state" id="emptyState">
+                <div class="loading-spinner" id="loadingSpinner"></div>
+                <p class="mb-0">{% translate 'Type a message to begin.' %}</p>
+            </div>
+        </div>
+
+        <div class="compose">
+            <form id="messageForm" novalidate>
+                <div class="input-group">
+                    <textarea
+                        name="content"
+                        id="messageInput"
+                        class="form-control form-control-lg"
+                        placeholder="{% translate 'Type your message...' %} ({% translate 'Shift+Enter' %} {% translate 'for new line' %})"
+                        rows="1"
+                        data-max="{{ MAX_MESSAGE_LENGTH }}"
+                        required
+                    ></textarea>
+                    <button type="submit" class="btn btn-primary btn-send" id="btnSend">{% translate 'Send' %}</button>
+                </div>
+                <div class="invalid-feedback" id="inputError" style="display:none;"></div>
+            </form>
+            <div class="d-flex gap-2 mt-2">
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="btnAgentMode" aria-pressed="false">
+                    {% translate 'Agent mode' %}
+                </button>
+                <span id="agentModeBadge" class="badge bg-warning text-dark small" style="display:none;">{% translate 'Agent mode ON' %}</span>
+            </div>
+            <div id="agentInfo" class="mt-2 small text-muted" style="display:none;"></div>
+            <div class="alert alert-danger alert-dismissible fade show" id="errorAlert" style="display:none;">
+                <span id="errorMessage"></span>
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="{% translate 'Close' %}"></button>
+            </div>
+        </div>
+    </section>
+</div>
+
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+// Escape HTML to prevent XSS — never use innerHTML with untrusted text directly.
+function escapeHtml(text) {
+    if (text == null) return "";
+    const div = document.createElement("div");
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+// ---------- Safe Markdown renderer (no external dependency) ----------
+function renderMarkdown(text) {
+    if (text == null) return "";
+    let working = String(text);
+
+    const blocks = []; // {type, html, lang?, code?}
+
+    // 1. Protect fenced code blocks ```lang ... ```
+    working = working.replace(/```(\w*)\s*\n([\s\S]*?)\n\s*```/g, (match, lang, code) => {
+        const id = blocks.length;
+        blocks.push({ type: "fence", id, lang: lang || "", code });
+        return `\n\x00FB${id}\x00\n`;
+    });
+
+    // 2. Protect inline code `...`
+    working = working.replace(/`([^\n`]+)`/g, (match, code) => {
+        const id = blocks.length;
+        blocks.push({ type: "inline", id, code });
+        return `\x00IB${id}\x00`;
+    });
+
+    // 3. Escape all HTML so no raw tags/JS survive.
+    let html = escapeHtml(working);
+
+    // 4. Headings (line based).
+    html = html.replace(/^(#{1,6})\s+(.+)$/gm, (m, hashes, content) => {
+        return `<h${hashes.length}>${content}</h${hashes.length}>`;
+    });
+
+    // 5. Lists (unordered -/* and ordered 1.).
+    const lines = html.split("\n");
+    const outLines = [];
+    let inList = false;
+    let listType = null;
+    for (const line of lines) {
+        const ulMatch = line.match(/^(\s*)[-*]\s+(.*)$/);
+        const olMatch = line.match(/^(\s*)\d+\.\s+(.*)$/);
+        if (ulMatch || olMatch) {
+            const isUL = !!ulMatch;
+            const m = ulMatch || olMatch;
+            const content = m[2];
+            const type = isUL ? "ul" : "ol";
+            if (!inList || listType !== type) {
+                if (inList) outLines.push(`</${listType}>`);
+                outLines.push(`<${type}>`);
+                inList = true;
+                listType = type;
+            }
+            outLines.push(`<li>${content}</li>`);
+        } else {
+            if (inList) {
+                outLines.push(`</${listType}>`);
+                inList = false;
+                listType = null;
+            }
+            outLines.push(line);
+        }
+    }
+    if (inList) outLines.push(`</${listType}>`);
+    html = outLines.join("\n");
+
+    // 6. Links [text](url) — only http/https become anchors; unsafe protocols render as plain text.
+    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (m, linkText, url) => {
+        url = url.trim();
+        if (/^https?:\/\//i.test(url)) {
+            return `<a href="${escapeHtml(url)}">${linkText}</a>`;
+        }
+        // javascript:, data:, file:, etc. — render as plain escaped text, no link.
+        return linkText;
+    });
+
+    // 7. Bold **text** and __text__.
+    html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+    html = html.replace(/__(.+?)__/g, "<strong>$1</strong>");
+
+    // 8. Italic *text* (avoid breaking already-strong tags).
+    html = html.replace(/\*([^*\n]+?)\*/g, "<em>$1</em>");
+
+    // 9. Restore fenced code blocks before paragraph wrapping.
+    for (const b of blocks) {
+        if (b.type !== "fence") continue;
+        const code = escapeHtml(b.code);
+        const lang = b.lang ? ` language-${escapeHtml(b.lang)}` : "";
+        html = html.replace(
+            `\x00FB${b.id}\x00`,
+            `<div class="code-block"><pre><code class="${lang}">${code}</code></pre>`
+            + `<button class="btn-copy" type="button">{% translate 'Copy' %}</button></div>`
+        );
+    }
+
+    // 10. Paragraphs: wrap text blocks; keep block elements unwrapped.
+    const paras = html.split(/\n\s*\n/);
+    html = paras.map(p => {
+        p = p.trim();
+        if (!p) return "";
+        if (/^<(h\d|ul|ol|blockquote|pre|div)/.test(p)) return p;
+        p = p.replace(/\n/g, "<br>");
+        return `<p>${p}</p>`;
+    }).join("\n");
+
+    // 11. Restore inline code (inside paragraph text).
+    for (const b of blocks) {
+        if (b.type !== "inline") continue;
+        const code = escapeHtml(b.code);
+        html = html.replace(`\x00IB${b.id}\x00`, `<code>${code}</code>`);
+    }
+
+    // 12. Sanitize: strip script/style, event handlers, javascript: hrefs.
+    return sanitizeHtml(html);
+}
+
+function sanitizeHtml(html) {
+    if (!html) return "";
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    doc.querySelectorAll("script, style").forEach(n => n.remove());
+    for (const el of doc.querySelectorAll("*")) {
+        const attrs = el.attributes;
+        if (attrs) {
+            if (typeof attrs.length === "number") {
+                for (let i = attrs.length - 1; i >= 0; i--) {
+                    if (/^on[a-z]+$/i.test(attrs[i].name)) {
+                        el.removeAttribute(attrs[i].name);
+                    }
+                }
+            } else {
+                for (const k of Object.keys(attrs || {})) {
+                    if (/^on[a-z]+$/i.test(k)) {
+                        el.removeAttribute(k);
+                    }
+                }
+            }
+        }
+        if (el.tagName === "A") {
+            const href = el.getAttribute("href");
+            if (href && /^\s*(javascript|vbscript|data|file):/i.test(href)) {
+                el.removeAttribute("href");
+                el.removeAttribute("target");
+                el.removeAttribute("rel");
+            } else {
+                el.setAttribute("target", "_blank");
+                el.setAttribute("rel", "noopener noreferrer");
+            }
+        }
+    }
+    return doc.body.innerHTML;
+}
+
+// Render a single message. Assistant content is rendered as safe Markdown;
+// user content is shown as escaped plain text. Sources are attached to the
+// assistant message only when provided (never invented, never mixed).
+function renderMessage(role, content, createdAt, sources) {
+    const container = document.getElementById("messagesContainer");
+    const emptyState = document.getElementById("emptyState");
+    if (emptyState) emptyState.style.display = "none";
+
+    const msg = document.createElement("div");
+    msg.className = "message " + escapeHtml(role);
+    msg.setAttribute("dir", "auto");
+
+    const contentDiv = document.createElement("div");
+    contentDiv.className = "message-content";
+    if (role === "assistant") {
+        contentDiv.innerHTML = renderMarkdown(content);
+    } else {
+        const p = document.createElement("p");
+        p.textContent = content || "";
+        contentDiv.appendChild(p);
+    }
+    msg.appendChild(contentDiv);
+
+    const meta = document.createElement("span");
+    meta.className = "message-meta";
+    meta.textContent = createdAt || "";
+    msg.appendChild(meta);
+
+    // Sources section for assistant messages only.
+    if (role === "assistant" && Array.isArray(sources) && sources.length) {
+        const sourcesSection = document.createElement("div");
+        sourcesSection.className = "message-sources";
+        const title = document.createElement("span");
+        title.className = "sources-title";
+        title.textContent = "{% translate 'Sources' %}";
+        sourcesSection.appendChild(title);
+        const list = document.createElement("div");
+        for (const s of sources) {
+            const item = document.createElement("div");
+            item.className = "source-item";
+            const doc = document.createElement("div");
+            doc.className = "source-doc";
+            doc.textContent = s.document_filename || s.document_id || "{% translate 'Document' %}";
+            const metaDiv = document.createElement("div");
+            metaDiv.className = "source-meta";
+            const parts = [];
+            if (s.chunk_index != null) parts.push("{% translate 'Chunk' %} " + s.chunk_index);
+            if (s.page_number != null) parts.push("{% translate 'Page' %} " + s.page_number);
+            if (parts.length) metaDiv.textContent = parts.join("  ·  ");
+            item.appendChild(doc);
+            if (metaDiv.textContent) item.appendChild(metaDiv);
+            list.appendChild(item);
+        }
+        sourcesSection.appendChild(list);
+        msg.appendChild(sourcesSection);
+    }
+
+    container.appendChild(msg);
+    container.scrollTop = container.scrollHeight;
+}
+
+function renderError(msg) {
+    const alert = document.getElementById("errorAlert");
+    const span = document.getElementById("errorMessage");
+    span.textContent = escapeHtml(msg);
+    alert.style.display = "block";
+    setTimeout(() => { alert.style.display = "none"; }, 5000);
+}
+
+function setLoading(loading) {
+    const spinner = document.getElementById("loadingSpinner");
+    const btn = document.getElementById("btnSend");
+    const input = document.getElementById("messageInput");
+    if (spinner) spinner.style.display = loading ? "block" : "none";
+    if (btn) { btn.disabled = loading; btn.textContent = loading ? "Sending…" : "{% translate 'Send' %}"; }
+    if (input) input.disabled = loading;
+}
+
+function autoResizeTextarea(el) {
+    el.style.height = "auto";
+    el.style.height = el.scrollHeight + "px";
+}
+
+// Copy code block to clipboard (best effort, never breaks other functions).
+function copyCode(btn) {
+    const pre = btn.closest ? btn.closest(".code-block").querySelector("pre") : null;
+    if (!pre) return;
+    const text = pre.textContent || "";
+    if (!navigator.clipboard || !navigator.clipboard.writeText) return;
+    navigator.clipboard.writeText(text).catch(() => {});
+}
+
+// Copy button delegation.
+document.getElementById("messagesContainer")?.addEventListener("click", (e) => {
+    const btn = e.target.closest ? e.target.closest(".btn-copy") : null;
+    if (btn) copyCode(btn);
+});
+
+// Mobile sidebar toggle
+const sidebar = document.getElementById("sidebar");
+const overlay = document.getElementById("overlay");
+const btnToggle = document.getElementById("btnToggleSidebar");
+const btnClose = document.getElementById("btnCloseSidebar");
+
+function openSidebar() { if (sidebar) sidebar.classList.add("open"); if (overlay) overlay.style.display = "block"; }
+function closeSidebar() { if (sidebar) sidebar.classList.remove("open"); if (overlay) overlay.style.display = "none"; }
+
+if (btnToggle) btnToggle.addEventListener("click", openSidebar);
+if (btnClose) btnClose.addEventListener("click", closeSidebar);
+if (overlay) overlay.addEventListener("click", closeSidebar);
+
+// Load messages for a conversation — race-safe via AbortController + sequence.
+let loadAbortController = null;
+let loadSequence = 0;
+
+async function loadConversation(convId) {
+    const container = document.getElementById("messagesContainer");
+    const emptyState = document.getElementById("emptyState");
+    const titleEl = document.querySelector(".chat-area header h6");
+    const btnArchive = document.getElementById("btnArchive");
+
+    // Cancel any in-flight load for a different conversation so stale
+    // responses cannot overwrite the UI of a newer selection.
+    if (loadAbortController) {
+        loadAbortController.abort();
+    }
+    loadAbortController = new AbortController();
+    const mySeq = ++loadSequence;
+
+    const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]')?.value;
+    try {
+        const resp = await fetch(
+            "{% url 'conversations:detail_send' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug conversation_id=0 %}".replace("/0/", "/" + convId + "/"),
+            {
+                method: "GET",
+                headers: { "X-CSRFToken": csrfToken || "" },
+                credentials: "same-origin",
+                signal: loadAbortController.signal,
+            }
+        );
+
+        // Ignore responses for superseded requests.
+        if (mySeq !== loadSequence) {
+            return;
+        }
+
+        const contentType = resp.headers.get("content-type") || "";
+        const isJson = contentType.includes("application/json");
+        const bodyText = await resp.text();
+
+        if (!isJson) {
+            console.error(
+                "[conversations:load] server returned non-JSON response",
+                {
+                    status: resp.status,
+                    url: resp.url,
+                    contentType,
+                    bodyLength: bodyText.length,
+                }
+            );
+            if (mySeq !== loadSequence) {
+                return;
+            }
+            renderError("{% translate 'Failed to load conversation. The server returned an unexpected response.' %}");
+            return;
+        }
+
+        let data;
+        try {
+            data = JSON.parse(bodyText);
+        } catch (e) {
+            console.error(
+                "[conversations:load] server returned invalid JSON",
+                {
+                    status: resp.status,
+                    url: resp.url,
+                    contentType,
+                    bodyLength: bodyText.length,
+                }
+            );
+            if (mySeq !== loadSequence) {
+                return;
+            }
+            renderError("{% translate 'Failed to load conversation. Invalid server response.' %}");
+            return;
+        }
+
+        // Ignore stale responses again after async JSON parse.
+        if (mySeq !== loadSequence) {
+            return;
+        }
+
+        if (!resp.ok) {
+            renderError(data.error || "{% translate 'Failed to load conversation.' %}");
+            return;
+        }
+
+        if (!data || !data.conversation) {
+            renderError("{% translate 'Failed to load conversation. Missing conversation data.' %}");
+            return;
+        }
+
+        // Verify the server returned the conversation we actually requested.
+        if (String(data.conversation.id) !== String(convId)) {
+            console.error(
+                "[conversations:load] server returned mismatched conversation id",
+                {
+                    requested: String(convId),
+                    returned: String(data.conversation.id),
+                    url: resp.url,
+                }
+            );
+            renderError("{% translate 'Failed to load conversation. Conversation mismatch.' %}");
+            return;
+        }
+
+        // Only now clear and re-render — response is verified OK and correct.
+        currentConvId = data.conversation.id;
+        // Update active selection in the conversation list only on success.
+        document.querySelectorAll(".conv-item").forEach(item => {
+            item.classList.toggle("active", item.dataset.id === String(data.conversation.id));
+        });
+        if (container) container.innerHTML = "";
+        if (emptyState) emptyState.style.display = "none";
+        if (titleEl) titleEl.textContent = data.conversation.title || "{% translate 'Select a conversation' %}";
+        if (data.conversation.messages) {
+            data.conversation.messages.forEach(m => renderMessage(m.role, m.content, m.created_at));
+        }
+        if (btnArchive) btnArchive.style.display = data.conversation.is_archived ? "none" : "inline-block";
+        closeSidebar();
+    } catch (err) {
+        if (err.name === "AbortError") {
+            // Superseded request — do not surface as user error.
+            return;
+        }
+        if (mySeq === loadSequence) {
+            console.error("[conversations:load] network/error", {
+                convId: String(convId),
+                error: err.message,
+            });
+            renderError("{% translate 'Network error loading conversation. Please try again.' %}");
+        }
+    } finally {
+        if (loadAbortController && mySeq === loadSequence) {
+            loadAbortController = null;
+        }
+    }
+}
+
+// Send a message (normal RAG or agent execution, depending on agent mode).
+async function sendMessage(content) {
+    const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]')?.value;
+    setLoading(true);
+    if (agentInfo) { agentInfo.style.display = "none"; agentInfo.textContent = ""; }
+    try {
+        let resp, data;
+        if (useAgent) {
+            resp = await fetch(
+                "{% url 'agents:agent_run' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug conversation_id=0 %}".replace("/0/", "/" + currentConvId + "/"),
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-CSRFToken": csrfToken || "",
+                    },
+                    body: JSON.stringify({ query: content }),
+                    credentials: "same-origin",
+                }
+            );
+            data = await resp.json();
+            if (!resp.ok) {
+                renderError(data.error || "Agent execution failed.");
+                return;
+            }
+            if (data.execution && data.execution.final_answer) {
+                renderMessage("assistant", data.execution.final_answer, data.assistant_message ? data.assistant_message.created_at : "");
+            }
+            if (data.execution && data.execution.error_message) {
+                renderError(data.execution.error_message);
+            }
+            if (data.tool_calls && data.tool_calls.length) {
+                const lines = data.tool_calls.map(tc =>
+                    `<div class="source-item"><strong>${escapeHtml(tc.tool_name)}:</strong> ${escapeHtml(tc.status)}`
+                    + (tc.result_summary ? ` — ${escapeHtml(tc.result_summary)}` : "")
+                    + (tc.error ? ` <span class="text-danger">${escapeHtml(tc.error)}</span>` : "")
+                    + `</div>`
+                ).join("");
+                const info = document.createElement("div");
+                info.className = "agent-tool-calls";
+                info.innerHTML = `<strong>{% translate 'Tool calls' %}:</strong>${lines}`;
+                agentInfo.appendChild(info);
+            }
+            if (data.execution) {
+                const iter = document.createElement("div");
+                iter.className = "agent-iterations";
+                iter.textContent = `Iterations: ${data.execution.iterations_used}  Tool calls: ${data.execution.tool_calls_used}  Status: ${escapeHtml(data.execution.status)}`;
+                agentInfo.appendChild(iter);
+            }
+            if (agentInfo) agentInfo.style.display = "block";
+        } else {
+            resp = await fetch(
+                "{% url 'conversations:detail_send' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug conversation_id=0 %}".replace("/0/", "/" + currentConvId + "/"),
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-CSRFToken": csrfToken || "",
+                    },
+                    body: JSON.stringify({ content }),
+                    credentials: "same-origin",
+                }
+            );
+            data = await resp.json();
+            if (!resp.ok) {
+                renderError(data.error || "Failed to send message.");
+                return;
+            }
+            if (data.assistant_message) {
+                renderMessage("assistant", data.assistant_message.content, data.assistant_message.created_at, data.sources || []);
+            }
+            if (data.rag_error) {
+                renderError(data.rag_error);
+            }
+        }
+    } catch (err) {
+        renderError("Network error. Please try again.");
+    } finally {
+        setLoading(false);
+    }
+}
+
+let currentConvId = null;
+
+// Agent mode toggle — explicit agent execution path, separate from normal RAG chat.
+let useAgent = false;
+const btnAgentMode = document.getElementById("btnAgentMode");
+const agentModeBadge = document.getElementById("agentModeBadge");
+const agentInfo = document.getElementById("agentInfo");
+if (btnAgentMode) {
+    btnAgentMode.addEventListener("click", () => {
+        useAgent = !useAgent;
+        btnAgentMode.setAttribute("aria-pressed", String(useAgent));
+        btnAgentMode.classList.toggle("btn-primary", useAgent);
+        btnAgentMode.classList.toggle("btn-outline-secondary", !useAgent);
+        if (agentModeBadge) agentModeBadge.style.display = useAgent ? "inline-block" : "none";
+        if (agentInfo) { agentInfo.style.display = "none"; agentInfo.textContent = ""; }
+    });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+    const form = document.getElementById("messageForm");
+    const input = document.getElementById("messageInput");
+    const btnNew = document.getElementById("btnNewConv");
+
+    // Auto-resize textarea
+    input.addEventListener("input", () => autoResizeTextarea(input));
+
+    // Enter to send, Shift+Enter for newline
+    input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            form.dispatchEvent(new Event("submit"));
+        }
+    });
+
+    // Form submit
+    form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const content = input.value.trim();
+        if (!content) return;
+        // Render user message optimistically
+        renderMessage("user", content, new Date().toISOString());
+        input.value = "";
+        autoResizeTextarea(input);
+        await sendMessage(content);
+    });
+
+    // New conversation
+    if (btnNew) {
+        btnNew.addEventListener("click", async () => {
+            const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]')?.value;
+            const resp = await fetch(
+                "{% url 'conversations:list_create' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug %}",
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-CSRFToken": csrfToken || "",
+                    },
+                    body: JSON.stringify({}),
+                    credentials: "same-origin",
+                }
+            );
+            if (!resp.ok) {
+                renderError("{% translate 'Failed to create conversation.' %}");
+                return;
+            }
+            const data = await resp.json();
+            currentConvId = data.conversation.id;
+            location.reload();
+        });
+    }
+
+    // Conversation list item click — currentConvId is set only by
+    // loadConversation after a verified successful response. The active class
+    // is updated by loadConversation only after a verified successful load.
+    document.querySelectorAll(".conv-item").forEach(item => {
+        item.addEventListener("click", () => {
+            loadConversation(item.dataset.id);
+        });
+    });
+
+    // Conversation delete click
+    document.querySelectorAll(".conv-delete").forEach(btn => {
+        btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            const convId = btn.dataset.id;
+            if (!confirm("{% translate 'Are you sure you want to delete this conversation?' %}")) {
+                return;
+            }
+            const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]')?.value;
+            const deleteUrl = "{% url 'conversations:delete' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug conversation_id=0 %}".replace("/0/", "/" + convId + "/");
+            fetch(deleteUrl, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-CSRFToken": csrfToken || "",
+                },
+                credentials: "same-origin",
+            })
+            .then(async (resp) => {
+                const contentType = resp.headers.get("content-type") || "";
+                const isJson = contentType.includes("application/json");
+                const bodyText = await resp.text();
+
+                if (!isJson) {
+                    console.error(
+                        "[conversations:delete] server returned non-JSON response",
+                        {
+                            status: resp.status,
+                            statusText: resp.statusText,
+                            url: resp.url,
+                            contentType,
+                            bodyLength: bodyText.length,
+                        }
+                    );
+                    throw new Error(
+                        "{% translate 'Failed to delete conversation. The server returned an unexpected response.' %}"
+                    );
+                }
+
+                let data;
+                try {
+                    data = JSON.parse(bodyText);
+                } catch (e) {
+                    console.error(
+                        "[conversations:delete] server returned invalid JSON",
+                        {
+                            status: resp.status,
+                            url: resp.url,
+                            contentType,
+                            bodyLength: bodyText.length,
+                        }
+                    );
+                    throw new Error(
+                        "{% translate 'Failed to delete conversation. Invalid server response.' %}"
+                    );
+                }
+
+                if (!resp.ok) {
+                    throw new Error(data.error || "{% translate 'Failed to delete conversation.' %}");
+                }
+                return data;
+            })
+            .then(data => {
+                // Remove the conversation item from the list
+                const item = document.querySelector(`.conv-item[data-id="${convId}"]`);
+                if (item) item.remove();
+
+                // If this was the current conversation, load another or show empty state
+                if (currentConvId == convId) {
+                    const remaining = document.querySelector(".conv-item");
+                    if (remaining) {
+                        remaining.classList.add("active");
+                        currentConvId = remaining.dataset.id;
+                        loadConversation(currentConvId);
+                    } else {
+                        currentConvId = null;
+                        const container = document.getElementById("messagesContainer");
+                        container.innerHTML = "";
+                        const emptyState = document.createElement("div");
+                        emptyState.className = "empty-state";
+                        emptyState.innerHTML = '<p class="mb-0">{% translate "Conversation deleted. Start a new one." %}</p>';
+                        container.appendChild(emptyState);
+                        const btnArchive = document.getElementById("btnArchive");
+                        if (btnArchive) btnArchive.style.display = "none";
+                    }
+                }
+            })
+            .catch(err => {
+                renderError(err.message);
+            });
+        });
+    });
+
+    // Set first conversation as active
+    const first = document.querySelector(".conv-item");
+    if (first) {
+        first.classList.add("active");
+        currentConvId = first.dataset.id;
+        loadConversation(currentConvId);
+    }
+});
+</script>
+{% endblock %}

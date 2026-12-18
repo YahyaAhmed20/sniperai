@@ -1,0 +1,399 @@
+{% extends 'core/base.html' %}
+{% load i18n static %}
+
+{% block title %}AI Knowledge Assistant | {% translate 'Dashboard' %}{% endblock %}
+
+{% block body_attributes %}{% endblock %}
+
+{% block content %}
+    <div class="dashboard-container">
+        <!-- Mobile sidebar toggle (only visible on mobile) -->
+        <button
+            class="btn btn-primary d-lg-none d-block"
+            type="button"
+            data-bs-toggle="offcanvas"
+            data-bs-target="#dashboardSidebarMobile"
+            aria-controls="dashboardSidebarMobile"
+            aria-expanded="false"
+            aria-label="{% translate 'Toggle sidebar' %}"
+        >
+            <span class="navbar-toggler-icon"></span>
+        </button>
+
+        <!-- Desktop sidebar (visible on lg+, always shown; NOT offcanvas) -->
+        <aside class="dashboard-sidebar d-none d-lg-block">
+            <div class="d-flex align-items-center p-3 mb-3 border-bottom">
+                <span class="brand-name fw-bold" style="font-size: 1.1rem;">AI Knowledge Assistant</span>
+            </div>
+            <nav class="nav flex-column p-3">
+                <a
+                    href="{% url 'core:dashboard' %}"
+                    class="nav-link {% if request.resolver_match.url_name == 'dashboard' %}active{% endif %} d-flex align-items-center"
+                >
+                    <i class="bi bi-speedometer2 me-2"></i>
+                    {% translate 'Dashboard' %}
+                </a>
+                {% if nav.knowledge_base_url %}
+                <a
+                    href="{{ nav.knowledge_base_url }}"
+                    class="nav-link d-flex align-items-center"
+                >
+                    <i class="bi bi-database me-2"></i>
+                    {% translate 'Knowledge Base' %}
+                </a>
+                {% else %}
+                <a class="nav-link disabled d-flex align-items-center" aria-disabled="true">
+                    <i class="bi bi-database me-2 text-muted"></i>
+                    <span class="text-muted">{% translate 'Knowledge Base' %}</span>
+                    <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span>
+                </a>
+                {% endif %}
+                {% if nav.documents_url %}
+                <a
+                    href="{{ nav.documents_url }}"
+                    class="nav-link d-flex align-items-center"
+                >
+                    <i class="bi bi-file-earmark-text me-2"></i>
+                    {% translate 'Documents' %}
+                </a>
+                {% else %}
+                <a class="nav-link disabled d-flex align-items-center" aria-disabled="true">
+                    <i class="bi bi-file-earmark-text me-2 text-muted"></i>
+                    <span class="text-muted">{% translate 'Documents' %}</span>
+                    <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span>
+                </a>
+                {% endif %}
+                {% if nav.conversations_url %}
+                <a
+                    href="{{ nav.conversations_url }}"
+                    class="nav-link d-flex align-items-center"
+                >
+                    <i class="bi bi-chat-right-text me-2"></i>
+                    {% translate 'Conversations' %}
+                </a>
+                {% else %}
+                <a class="nav-link disabled d-flex align-items-center" aria-disabled="true">
+                    <i class="bi bi-chat-right-text me-2 text-muted"></i>
+                    <span class="text-muted">{% translate 'Conversations' %}</span>
+                    <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span>
+                </a>
+                {% endif %}
+                {% if nav.agents_url %}
+                <a
+                    href="{{ nav.agents_url }}"
+                    class="nav-link d-flex align-items-center"
+                >
+                    <i class="bi bi-robot me-2"></i>
+                    {% translate 'Agents' %}
+                </a>
+                {% else %}
+                <a class="nav-link disabled d-flex align-items-center" aria-disabled="true">
+                    <i class="bi bi-robot me-2 text-muted"></i>
+                    <span class="text-muted">{% translate 'Agents' %}</span>
+                    <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span>
+                </a>
+                {% endif %}
+                <a class="nav-link disabled d-flex align-items-center" aria-disabled="true">
+                    <i class="bi bi-hourglass-split me-2 text-muted"></i>
+                    <span class="text-muted">{% translate 'Approvals' %}</span>
+                    <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span>
+                </a>
+            </nav>
+        </aside>
+
+        <!-- Mobile offcanvas sidebar -->
+        <div class="offcanvas offcanvas-start" id="dashboardSidebarMobile" tabindex="-1">
+            <div class="offcanvas-header">
+                <h5 class="offcanvas-title fw-bold">{% translate 'Dashboard' %}</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="{% translate 'Close' %}"></button>
+            </div>
+            <div class="offcanvas-body p-3">
+                <nav class="nav flex-column p-2">
+                    <a href="{% url 'core:dashboard' %}" class="nav-link {% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">
+                        <i class="bi bi-speedometer2 me-2"></i> {% translate 'Dashboard' %}
+                    </a>
+                    {% if nav.knowledge_base_url %}
+                    <a href="{{ nav.knowledge_base_url }}" class="nav-link"><i class="bi bi-database me-2"></i> {% translate 'Knowledge Base' %}</a>
+                    {% else %}
+                    <a class="nav-link disabled text-muted" aria-disabled="true"><i class="bi bi-database me-2 text-muted"></i> {% translate 'Knowledge Base' %} <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span></a>
+                    {% endif %}
+                    {% if nav.documents_url %}
+                    <a href="{{ nav.documents_url }}" class="nav-link"><i class="bi bi-file-earmark-text me-2"></i> {% translate 'Documents' %}</a>
+                    {% else %}
+                    <a class="nav-link disabled text-muted" aria-disabled="true"><i class="bi bi-file-earmark-text me-2 text-muted"></i> {% translate 'Documents' %} <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span></a>
+                    {% endif %}
+                    {% if nav.conversations_url %}
+                    <a href="{{ nav.conversations_url }}" class="nav-link"><i class="bi bi-chat-right-text me-2"></i> {% translate 'Conversations' %}</a>
+                    {% else %}
+                    <a class="nav-link disabled text-muted" aria-disabled="true"><i class="bi bi-chat-right-text me-2 text-muted"></i> {% translate 'Conversations' %} <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span></a>
+                    {% endif %}
+                    {% if nav.agents_url %}
+                    <a href="{{ nav.agents_url }}" class="nav-link"><i class="bi bi-robot me-2"></i> {% translate 'Agents' %}</a>
+                    {% else %}
+                    <a class="nav-link disabled text-muted" aria-disabled="true"><i class="bi bi-robot me-2 text-muted"></i> {% translate 'Agents' %} <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span></a>
+                    {% endif %}
+                    <a class="nav-link disabled text-muted" aria-disabled="true"><i class="bi bi-hourglass-split me-2 text-muted"></i> {% translate 'Approvals' %} <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span></a>
+                </nav>
+            </div>
+        </div>
+
+        <!-- Main content -->
+        <div class="dashboard-main">
+            <div class="container-fluid">
+                <!-- Page header -->
+                <div class="row mb-4">
+                    <div class="col-12">
+                        <div class="d-flex justify-content-between flex-wrap align-items-center gap-3">
+                            <div>
+                                <h1 class="h2 fw-bold mb-1">{% translate 'Dashboard' %}</h1>
+                                <p class="text-muted mb-0">
+                                    {% blocktranslate with email=user.email %}
+                                        Welcome back, {{ email }}.
+                                    {% endblocktranslate %}
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Statistics cards -->
+                <section class="mb-4">
+                    <h2 class="h4 fw-bold mb-3">{% translate 'Overview' %}</h2>
+                    <div class="row g-3">
+                        <div class="col-6 col-md-3">
+                            <div class="card stat-card border-0 shadow-sm h-100">
+                                <div class="card-body">
+                                    <div class="d-flex justify-content-between align-items-start">
+                                        <div>
+                                            <p class="text-muted small mb-1">{% translate 'Workspaces' %}</p>
+                                            <h3 class="fw-bold mb-0">{{ metrics.workspaces_count }}</h3>
+                                        </div>
+                                        <div class="stat-icon bg-primary bg-opacity-10 text-primary rounded-circle p-2">
+                                            <i class="bi bi-building"></i>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="card stat-card border-0 shadow-sm h-100">
+                                <div class="card-body">
+                                    <div class="d-flex justify-content-between align-items-start">
+                                        <div>
+                                            <p class="text-muted small mb-1">{% translate 'Knowledge Bases' %}</p>
+                                            <h3 class="fw-bold mb-0">{% if metrics.knowledge_bases_count is None %}{% translate 'Unavailable' %}{% else %}{{ metrics.knowledge_bases_count }}{% endif %}</h3>
+                                        </div>
+                                        <div class="stat-icon bg-info bg-opacity-10 text-info rounded-circle p-2">
+                                            <i class="bi bi-database"></i>
+                                        </div>
+                                    </div>
+                                    {% if metrics.knowledge_bases_count is None %}
+                                        <p class="small text-muted mt-2">{% translate 'Metric unavailable in this environment.' %}</p>
+                                    {% endif %}
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="card stat-card border-0 shadow-sm h-100">
+                                <div class="card-body">
+                                    <div class="d-flex justify-content-between align-items-start">
+                                        <div>
+                                            <p class="text-muted small mb-1">{% translate 'Documents' %}</p>
+                                            <h3 class="fw-bold mb-0">{% if metrics.documents_count is None %}{% translate 'Unavailable' %}{% else %}{{ metrics.documents_count }}{% endif %}</h3>
+                                        </div>
+                                        <div class="stat-icon bg-success bg-opacity-10 text-success rounded-circle p-2">
+                                            <i class="bi bi-file-earmark-text"></i>
+                                        </div>
+                                    </div>
+                                    {% if metrics.documents_count is None %}
+                                        <p class="small text-muted mt-2">{% translate 'Metric unavailable in this environment.' %}</p>
+                                    {% endif %}
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="card stat-card border-0 shadow-sm h-100">
+                                <div class="card-body">
+                                    <div class="d-flex justify-content-between align-items-start">
+                                        <div>
+                                            <p class="text-muted small mb-1">{% translate 'Conversations' %}</p>
+                                            <h3 class="fw-bold mb-0">{% if metrics.conversations_count is None %}{% translate 'Unavailable' %}{% else %}{{ metrics.conversations_count }}{% endif %}</h3>
+                                        </div>
+                                        <div class="stat-icon bg-warning bg-opacity-10 text-warning rounded-circle p-2">
+                                            <i class="bi bi-chat-right-text"></i>
+                                        </div>
+                                    </div>
+                                    {% if metrics.conversations_count is None %}
+                                        <p class="small text-muted mt-2">{% translate 'Metric unavailable in this environment.' %}</p>
+                                    {% endif %}
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="card stat-card border-0 shadow-sm h-100">
+                                <div class="card-body">
+                                    <div class="d-flex justify-content-between align-items-start">
+                                        <div>
+                                            <p class="text-muted small mb-1">{% translate 'Agents' %}</p>
+                                            <h3 class="fw-bold mb-0">{% if metrics.agents_count is None %}{% translate 'Unavailable' %}{% else %}{{ metrics.agents_count }}{% endif %}</h3>
+                                        </div>
+                                        <div class="stat-icon bg-secondary bg-opacity-10 text-secondary rounded-circle p-2">
+                                            <i class="bi bi-robot"></i>
+                                        </div>
+                                    </div>
+                                    {% if metrics.agents_count is None %}
+                                        <p class="small text-muted mt-2">{% translate 'Metric unavailable in this environment.' %}</p>
+                                    {% endif %}
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="card stat-card border-0 shadow-sm h-100">
+                                <div class="card-body">
+                                    <div class="d-flex justify-content-between align-items-start">
+                                        <div>
+                                            <p class="text-muted small mb-1">{% translate 'Pending Approvals' %}</p>
+                                            <h3 class="fw-bold mb-0">{% if metrics.pending_approvals_count is None %}{% translate 'Unavailable' %}{% else %}{{ metrics.pending_approvals_count }}{% endif %}</h3>
+                                        </div>
+                                        <div class="stat-icon bg-danger bg-opacity-10 text-danger rounded-circle p-2">
+                                            <i class="bi bi-hourglass-split"></i>
+                                        </div>
+                                    </div>
+                                    {% if metrics.pending_approvals_count is None %}
+                                        <p class="small text-muted mt-2">{% translate 'Metric unavailable in this environment.' %}</p>
+                                    {% endif %}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Document status breakdown -->
+                {% if metrics.documents_by_status %}
+                <section class="mb-4">
+                    <h2 class="h4 fw-bold mb-3">{% translate 'Document Status' %}</h2>
+                    <div class="row g-3">
+                        {% for stat in metrics.documents_by_status %}
+                        <div class="col-6 col-md-4">
+                            <div class="card border-0 shadow-sm h-100">
+                                <div class="card-body text-center">
+                                    <p class="text-muted small mb-1">{% translate stat.status|title %}</p>
+                                    <h3 class="fw-bold mb-0">{{ stat.count }}</h3>
+                                </div>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </section>
+                {% endif %}
+
+                <!-- Recent activity -->
+                <section class="mb-4">
+                    <div class="d-flex justify-content-between align-items-center mb-3">
+                        <h2 class="h4 fw-bold mb-0">{% translate 'Recent Activity' %}</h2>
+                    </div>
+                    <div class="card border-0 shadow-sm">
+                        <div class="card-body p-0">
+                            {% if recent_activity %}
+                                <div class="table-responsive">
+                                    <table class="table table-hover mb-0 align-middle">
+                                        <thead>
+                                            <tr>
+                                                <th class="w-1">{% translate 'Type' %}</th>
+                                                <th>{% translate 'Item' %}</th>
+                                                <th class="text-end w-25">{% translate 'Context' %}</th>
+                                                <th class="text-end w-20">{% translate 'Time' %}</th>
+                                                <th class="text-center w-1">{% translate 'Status' %}</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {% for activity in recent_activity %}
+                                            <tr>
+                                                <td class="w-1">
+                                                    <span class="activity-icon bg-light text-primary rounded-circle p-1 d-inline-block">
+                                                        <i class="bi {{ activity.icon }}"></i>
+                                                    </span>
+                                                </td>
+                                                <td>
+                                                    <div class="fw-semibold">{{ activity.title }}</div>
+                                                    <div class="text-muted small">{{ activity.label }}</div>
+                                                </td>
+                                                <td class="text-end text-muted small">{{ activity.subtitle }}</td>
+                                                <td class="text-end text-muted small">{{ activity.created_at }}</td>
+                                                <td class="text-center">
+                                                    <span class="badge bg-{% if activity.status == 'completed' %}success{% elif activity.status == 'failed' %}danger{% elif activity.status == 'processing' %}warning{% elif activity.status == 'pending' %}info{% elif activity.status == 'archived' %}secondary{% else %}light text-dark{% endif %}">
+                                                        {{ activity.status|title }}
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                            {% endfor %}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            {% else %}
+                                <div class="p-4 text-center">
+                                    <span class="text-muted opacity-50">{% translate 'No recent activity.' %}</span>
+                                    <p class="small text-muted mt-2">{% translate 'Activity will appear here as you use the platform.' %}</p>
+                                </div>
+                            {% endif %}
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Accessible workspaces -->
+                {% if accessible_workspaces.exists %}
+                <section>
+                    <h2 class="h4 fw-bold mb-3">{% translate 'Your Workspaces' %}</h2>
+                    <div class="row g-3">
+                        {% for workspace in accessible_workspaces %}
+                        <div class="col-12 col-md-6 col-lg-4">
+                            <div class="card border-0 shadow-sm h-100">
+                                <div class="card-body">
+                                    <div class="d-flex justify-content-between align-items-start mb-2">
+                                        <h5 class="card-title fw-bold mb-0">{{ workspace.name }}</h5>
+                                        <span class="badge bg-{% if workspace.is_active %}success{% else %}secondary{% endif %}">{% if workspace.is_active %}{% translate 'Active' %}{% else %}{% translate 'Inactive' %}{% endif %}</span>
+                                    </div>
+                                    <p class="card-text small text-muted mb-3">
+                                        {{ workspace.organization.name }} <span class="text-primary">/</span> {{ workspace.slug }}
+                                    </p>
+                                    <div class="d-grid">
+                                        {% if nav.knowledge_base_url and workspace.slug == first_workspace.slug %}
+                                        <a href="{{ nav.knowledge_base_url }}" class="btn btn-primary btn-sm">
+                                            {% translate 'Open Knowledge Base' %}
+                                        </a>
+                                        {% else %}
+                                        <button class="btn btn-outline-primary btn-sm disabled">
+                                            {% translate 'Open Knowledge Base' %}
+                                        </button>
+                                        {% endif %}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </section>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+{% endblock %}
+
+{% block extra_scripts %}
+    <script>
+        document.addEventListener('DOMContentLoaded', function() {
+            'use strict';
+
+            var mobileOffcanvas = document.getElementById('dashboardSidebarMobile');
+
+            if (mobileOffcanvas) {
+                mobileOffcanvas.addEventListener('hidden.bs.offcanvas', function () {
+                    document.body.style.overflow = '';
+                });
+                mobileOffcanvas.addEventListener('show.bs.offcanvas', function () {
+                    document.body.style.overflow = 'hidden';
+                });
+            }
+        });
+    </script>
+{% endblock %}

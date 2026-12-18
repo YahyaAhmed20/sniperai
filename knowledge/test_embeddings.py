@@ -11,7 +11,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import httpx2
+import httpx
 
 from django.test import TestCase
 from django.utils import timezone
@@ -34,9 +34,19 @@ from knowledge.embeddings.exceptions import (
 )
 from knowledge.embeddings.openai import OpenAIEmbeddingProvider
 from knowledge.embeddings.providers import Embedding, EmbeddingProvider
-from knowledge.embeddings.service import EmbedChunksResult, EmbeddingService
-from knowledge.models import Document, DocumentIndexRun, DocumentChunk, DocumentText
+from knowledge.embeddings.service import (
+    ChunkVector,
+    EmbedChunksResult,
+    EmbeddingService,
+)
+from knowledge.embeddings.providers import Embedding, EmbeddingProvider
+from knowledge.models import Document, DocumentChunk, DocumentChunkVector, DocumentIndexRun, DocumentText
 from knowledge import services
+from knowledge.services import (
+    VectorPersistenceInputError,
+    VectorPersistenceWriteError,
+    persist_chunk_vectors,
+)
 from knowledge.tests import KnowledgeServiceTestCase
 
 FAKE_API_KEY = "sk-test1234567890abcdef"
@@ -251,7 +261,7 @@ class TestOpenAIProvider(TestCase):
 class TestOpenAIProviderTransportRetries(TestCase):
     """Verify the SDK's bounded retry behavior via an HTTP mock transport.
 
-    These tests exercise the real OpenAI client + httpx2.MockTransport so the
+    These tests exercise the real OpenAI client + httpx.MockTransport so the
     SDK's retry loop (configured once via max_retries) is actually exercised.
     No second application-level retry loop is introduced.
     """
@@ -262,7 +272,7 @@ class TestOpenAIProviderTransportRetries(TestCase):
                 api_key=FAKE_API_KEY,
                 timeout=timeout,
                 max_retries=max_retries,
-                http_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
+                http_client=httpx.Client(transport=httpx.MockTransport(handler)),
             )
         return client
 
@@ -273,7 +283,7 @@ class TestOpenAIProviderTransportRetries(TestCase):
         def handler(request):
             calls["n"] += 1
             if calls["n"] < 3:
-                return httpx2.Response(503, request=request, text="overloaded")
+                return httpx.Response(503, request=request, text="overloaded")
             body = {
                 "data": [
                     {"index": 0, "embedding": [0.1, 0.2]},
@@ -283,7 +293,7 @@ class TestOpenAIProviderTransportRetries(TestCase):
                 "object": "list",
                 "usage": {"prompt_tokens": 2, "total_tokens": 2},
             }
-            return httpx2.Response(200, request=request, text=json.dumps(body))
+            return httpx.Response(200, request=request, text=json.dumps(body))
 
         client = self._make_client_with_transport(handler, max_retries=5)
         resp = client.embeddings.create(
@@ -298,7 +308,7 @@ class TestOpenAIProviderTransportRetries(TestCase):
 
         def handler(request):
             calls["n"] += 1
-            return httpx2.Response(503, request=request, text="overloaded")
+            return httpx.Response(503, request=request, text="overloaded")
 
         client = self._make_client_with_transport(handler, max_retries=2)
         with self.assertRaises(Exception):
@@ -312,7 +322,7 @@ class TestOpenAIProviderTransportRetries(TestCase):
 
         def handler(request):
             calls["n"] += 1
-            return httpx2.Response(
+            return httpx.Response(
                 400,
                 request=request,
                 text=json.dumps(
@@ -339,7 +349,7 @@ class TestOpenAIProviderTransportRetries(TestCase):
                 "object": "list",
                 "usage": {"prompt_tokens": 1, "total_tokens": 1},
             }
-            return httpx2.Response(200, request=request, text=json.dumps(body))
+            return httpx.Response(200, request=request, text=json.dumps(body))
 
         client = self._make_client_with_transport(handler, max_retries=1, timeout=7)
         resp = client.embeddings.create(model=FAKE_MODEL, input=["a"], dimensions=2)
@@ -715,3 +725,495 @@ class TestIndexRunEmbeddingMetadata(KnowledgeServiceTestCase):
         services.chunk_document_text(document=self.document)
         self.document.refresh_from_db()
         self.assertIsNone(self.document.active_index_run)
+
+
+# ----------------------------------------------------------------------
+# Vector Persistence Service
+# ----------------------------------------------------------------------
+class TestVectorPersistenceService(KnowledgeServiceTestCase):
+    """Tests for persist_chunk_vectors (Milestone 4, Step 2).
+
+    No real OpenAI API calls are made. Vectors are persisted to the
+    isolated test database via project.test_settings.
+    """
+
+    def setUp(self):
+        self.owner = self.create_user("owner@example.com")
+        self.org = self.create_org(self.owner)
+        self.workspace = self.create_workspace(self.org, self.owner)
+        self.create_ws_membership(self.workspace, self.owner, role="admin")
+        self.kb = self.create_kb(self.workspace, self.owner)
+        self.document = Document.objects.create(
+            knowledge_base=self.kb,
+            original_filename="test.pdf",
+            file=self.create_uploaded_file(name="test.pdf"),
+            file_size=100,
+            content_type="application/pdf",
+            uploaded_by=self.owner,
+        )
+        DocumentText.objects.create(
+            document=self.document,
+            extracted_text="hello world " * 10,
+            extraction_method="builtin",
+            text_length=100,
+            checksum="abc",
+        )
+        self.run = services.chunk_document_text(document=self.document)
+        self.chunks = list(DocumentChunk.objects.filter(index_run=self.run))
+
+    def _make_result(self, chunks=None, vectors=None, dimensions=DIMENSIONS):
+        if chunks is None:
+            chunks = self.chunks
+        if vectors is None:
+            vectors = [[0.1] * dimensions for _ in chunks]
+        emb_list = [
+            Embedding(index=i, vector=list(vectors[i]))
+            for i in range(len(chunks))
+        ]
+        cv_list = [
+            ChunkVector(chunk=chunks[i], embedding=emb_list[i])
+            for i in range(len(chunks))
+        ]
+        return EmbedChunksResult(
+            provider="stub",
+            model="stub-model",
+            dimensions=dimensions,
+            vectors=cv_list,
+        )
+
+    # --- Success cases ---
+
+    def test_successful_persistence_all_vectors(self):
+        result = self._make_result()
+        count = services.persist_chunk_vectors(run=self.run, result=result)
+        self.assertEqual(count, len(self.chunks))
+        self.assertEqual(DocumentChunkVector.objects.count(), len(self.chunks))
+
+    def test_correct_vector_to_chunk_mapping(self):
+        vectors = [[0.1] * DIMENSIONS, [0.2] * DIMENSIONS, [0.3] * DIMENSIONS]
+        result = self._make_result(vectors=vectors)
+        services.persist_chunk_vectors(run=self.run, result=result)
+        for i, chunk in enumerate(self.chunks):
+            vc = DocumentChunkVector.objects.get(chunk=chunk)
+            self.assertEqual(vc.embedding, vectors[i])
+
+    def test_retrieval_of_persisted_vectors(self):
+        result = self._make_result()
+        services.persist_chunk_vectors(run=self.run, result=result)
+        stored = DocumentChunkVector.objects.filter(
+            chunk__index_run=self.run
+        ).order_by("chunk__chunk_index")
+        self.assertEqual(stored.count(), len(self.chunks))
+        for i, sv in enumerate(stored):
+            self.assertEqual(sv.chunk, self.chunks[i])
+            self.assertEqual(len(sv.embedding), DIMENSIONS)
+
+    def test_active_index_run_unchanged_on_success(self):
+        self.document.active_index_run = self.run
+        self.document.save(update_fields=["active_index_run"])
+        result = self._make_result()
+        services.persist_chunk_vectors(run=self.run, result=result)
+        self.document.refresh_from_db()
+        self.assertEqual(self.document.active_index_run, self.run)
+
+    # --- Validation failures ---
+
+    def test_empty_batch_rejection(self):
+        empty_result = EmbedChunksResult(
+            provider="stub", model="stub-model", dimensions=DIMENSIONS, vectors=[]
+        )
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=empty_result)
+
+    def test_run_with_no_chunks_rejected(self):
+        empty_run = DocumentIndexRun.objects.create(document=self.document)
+        result = self._make_result(chunks=[], vectors=[], dimensions=DIMENSIONS)
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=empty_run, result=result)
+
+    def test_missing_vector_mapping(self):
+        # Create a run with 2 chunks, provide vector for only 1
+        run = DocumentIndexRun.objects.create(document=self.document)
+        chunk1 = DocumentChunk.objects.create(
+            index_run=run,
+            chunk_index=0,
+            content="chunk one",
+            content_hash="hash1",
+            char_offset_start=0,
+            char_offset_end=10,
+        )
+        DocumentChunk.objects.create(
+            index_run=run,
+            chunk_index=1,
+            content="chunk two",
+            content_hash="hash2",
+            char_offset_start=11,
+            char_offset_end=21,
+        )
+        emb = Embedding(index=0, vector=[0.1] * DIMENSIONS)
+        cv = ChunkVector(chunk=chunk1, embedding=emb)
+        result = EmbedChunksResult(
+            provider="stub",
+            model="stub-model",
+            dimensions=DIMENSIONS,
+            vectors=[cv],
+        )
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=run, result=result)
+
+    def test_extra_vector_mapping(self):
+        # Vector for a chunk not in this run
+        other_run = DocumentIndexRun.objects.create(document=self.document)
+        other_chunk = DocumentChunk.objects.create(
+            index_run=other_run,
+            chunk_index=0,
+            content="other chunk",
+            content_hash="other",
+            char_offset_start=0,
+            char_offset_end=11,
+        )
+        chunks_with_extra = list(self.chunks) + [other_chunk]
+        vectors = [[0.1] * DIMENSIONS for _ in chunks_with_extra]
+        emb_list = [
+            Embedding(index=i, vector=list(vectors[i]))
+            for i in range(len(chunks_with_extra))
+        ]
+        cv_list = [
+            ChunkVector(chunk=chunks_with_extra[i], embedding=emb_list[i])
+            for i in range(len(chunks_with_extra))
+        ]
+        result = EmbedChunksResult(
+            provider="stub",
+            model="stub-model",
+            dimensions=DIMENSIONS,
+            vectors=cv_list,
+        )
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_duplicate_chunk_mapping(self):
+        # Two vectors for the same chunk
+        emb1 = Embedding(index=0, vector=[0.1] * DIMENSIONS)
+        emb2 = Embedding(index=1, vector=[0.2] * DIMENSIONS)
+        cv1 = ChunkVector(chunk=self.chunks[0], embedding=emb1)
+        cv2 = ChunkVector(chunk=self.chunks[0], embedding=emb2)
+        result = EmbedChunksResult(
+            provider="stub",
+            model="stub-model",
+            dimensions=DIMENSIONS,
+            vectors=[cv1, cv2],
+        )
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_wrong_vector_dimensions(self):
+        vectors = [[0.1] * 1024 for _ in self.chunks]
+        result = self._make_result(vectors=vectors, dimensions=1024)
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_boolean_vector_value(self):
+        vectors = [[True] + [0.1] * (DIMENSIONS - 1) for _ in self.chunks]
+        result = self._make_result(vectors=vectors)
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_non_numeric_vector_value(self):
+        vectors = [["not-a-number"] + [0.1] * (DIMENSIONS - 1) for _ in self.chunks]
+        result = self._make_result(vectors=vectors)
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_nan_vector_value(self):
+        vectors = [[float("nan")] + [0.1] * (DIMENSIONS - 1) for _ in self.chunks]
+        result = self._make_result(vectors=vectors)
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_infinite_vector_value(self):
+        vectors = [[float("inf")] + [0.1] * (DIMENSIONS - 1) for _ in self.chunks]
+        result = self._make_result(vectors=vectors)
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_chunks_belonging_to_different_runs(self):
+        other_run = DocumentIndexRun.objects.create(document=self.document)
+        other_chunk = DocumentChunk.objects.create(
+            index_run=other_run,
+            chunk_index=0,
+            content="other run chunk",
+            content_hash="other",
+            char_offset_start=0,
+            char_offset_end=14,
+        )
+        chunks_mixed = [self.chunks[0], other_chunk]
+        vectors = [[0.1] * DIMENSIONS, [0.2] * DIMENSIONS]
+        result = self._make_result(chunks=chunks_mixed, vectors=vectors)
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_chunk_belonging_to_another_document(self):
+        other_document = Document.objects.create(
+            knowledge_base=self.kb,
+            original_filename="other.pdf",
+            file=self.create_uploaded_file(name="other.pdf"),
+            file_size=100,
+            content_type="application/pdf",
+            uploaded_by=self.owner,
+        )
+        other_document_run = DocumentIndexRun.objects.create(document=other_document)
+        other_chunk = DocumentChunk.objects.create(
+            index_run=other_document_run,
+            chunk_index=0,
+            content="other doc chunk",
+            content_hash="otherdoc",
+            char_offset_start=0,
+            char_offset_end=14,
+        )
+        chunks_mixed = [self.chunks[0], other_chunk]
+        vectors = [[0.1] * DIMENSIONS, [0.2] * DIMENSIONS]
+        result = self._make_result(chunks=chunks_mixed, vectors=vectors)
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_existing_vector_record_not_overwritten(self):
+        result = self._make_result()
+        services.persist_chunk_vectors(run=self.run, result=result)
+        # Second attempt with same run should be rejected
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    # --- Failure handling ---
+
+    def test_database_failure_rolls_back_all_vectors(self):
+        result = self._make_result()
+        with patch.object(
+            DocumentChunkVector.objects, "bulk_create", side_effect=Exception("DB write failed")
+        ):
+            with self.assertRaises(VectorPersistenceWriteError):
+                services.persist_chunk_vectors(run=self.run, result=result)
+        # No vectors should be persisted after rollback
+        self.assertEqual(DocumentChunkVector.objects.count(), 0)
+
+    def test_failure_state_recorded_after_rollback(self):
+        result = self._make_result()
+        with patch.object(
+            DocumentChunkVector.objects, "bulk_create", side_effect=Exception("DB write failed")
+        ):
+            with self.assertRaises(VectorPersistenceWriteError):
+                services.persist_chunk_vectors(run=self.run, result=result)
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.embedding_status, self.run.EMBEDDING_STATUS_FAILED)
+        self.assertIsNotNone(self.run.embedding_completed_at)
+        self.assertEqual(self.run.embedding_error_details, "Failed to persist vectors.")
+
+    def test_failure_recording_failure_does_not_hide_original(self):
+        result = self._make_result()
+        with patch.object(
+            DocumentChunkVector.objects, "bulk_create", side_effect=Exception("DB write failed")
+        ):
+            mock_qs = MagicMock()
+            mock_qs.update.side_effect = Exception("Update failure")
+            with patch.object(
+                DocumentIndexRun.objects, "filter", return_value=mock_qs
+            ):
+                with self.assertRaises(VectorPersistenceWriteError) as ctx:
+                    services.persist_chunk_vectors(run=self.run, result=result)
+        # The original VectorPersistenceWriteError should be raised, not the update failure
+        self.assertIsInstance(ctx.exception, VectorPersistenceWriteError)
+        self.assertIsNotNone(ctx.exception.__cause__)
+
+    def test_active_index_run_unchanged_on_failure(self):
+        self.document.active_index_run = self.run
+        self.document.save(update_fields=["active_index_run"])
+        result = self._make_result()
+        with patch.object(
+            DocumentChunkVector.objects, "bulk_create", side_effect=Exception("DB write failed")
+        ):
+            with self.assertRaises(VectorPersistenceWriteError):
+                services.persist_chunk_vectors(run=self.run, result=result)
+        self.document.refresh_from_db()
+        self.assertEqual(self.document.active_index_run, self.run)
+
+    def test_persistence_does_not_change_embedding_status_on_success(self):
+        self.run.embedding_status = self.run.EMBEDDING_STATUS_COMPLETED
+        self.run.save(update_fields=["embedding_status"])
+        result = self._make_result()
+        services.persist_chunk_vectors(run=self.run, result=result)
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.embedding_status, self.run.EMBEDDING_STATUS_COMPLETED)
+
+    # --- Lifecycle: embedding completed, then persistence fails ---
+
+    def test_completed_run_persistence_failure_records_failed(self):
+        """A run marked COMPLETED by EmbeddingService must transition to
+        FAILED when vector persistence fails (not left falsely completed)."""
+        self.run.embedding_status = self.run.EMBEDDING_STATUS_COMPLETED
+        self.run.embedding_provider = "stub"
+        self.run.embedding_model = "stub-model"
+        self.run.embedding_dimensions = DIMENSIONS
+        self.run.save(
+            update_fields=[
+                "embedding_status",
+                "embedding_provider",
+                "embedding_model",
+                "embedding_dimensions",
+            ]
+        )
+        result = self._make_result()
+        with patch.object(
+            DocumentChunkVector.objects, "bulk_create", side_effect=Exception("DB write failed")
+        ):
+            with self.assertRaises(VectorPersistenceWriteError):
+                services.persist_chunk_vectors(run=self.run, result=result)
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.embedding_status, self.run.EMBEDDING_STATUS_FAILED)
+        self.assertIsNotNone(self.run.embedding_completed_at)
+        self.assertEqual(self.run.embedding_error_details, "Failed to persist vectors.")
+
+    def test_already_failed_run_not_overwritten(self):
+        """An unrelated FAILED run state must not be overwritten by a new
+        persistence failure on a different run."""
+        self.run.embedding_status = self.run.EMBEDDING_STATUS_FAILED
+        self.run.embedding_error_details = "Previous unrelated failure."
+        self.run.save(
+            update_fields=["embedding_status", "embedding_error_details"]
+        )
+        result = self._make_result()
+        with patch.object(
+            DocumentChunkVector.objects, "bulk_create", side_effect=Exception("DB write failed")
+        ):
+            with self.assertRaises(VectorPersistenceWriteError):
+                services.persist_chunk_vectors(run=self.run, result=result)
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.embedding_status, self.run.EMBEDDING_STATUS_FAILED)
+        self.assertEqual(self.run.embedding_error_details, "Previous unrelated failure.")
+
+    # --- Provenance validation ---
+
+    def test_provider_matches_run_metadata(self):
+        """Valid matching provider/model/dimensions passes validation."""
+        self.run.embedding_provider = "stub"
+        self.run.embedding_model = "stub-model"
+        self.run.embedding_dimensions = DIMENSIONS
+        self.run.save(
+            update_fields=[
+                "embedding_provider",
+                "embedding_model",
+                "embedding_dimensions",
+            ]
+        )
+        result = self._make_result()
+        count = services.persist_chunk_vectors(run=self.run, result=result)
+        self.assertEqual(count, len(self.chunks))
+
+    def test_provider_mismatch_rejected(self):
+        self.run.embedding_provider = "other-provider"
+        self.run.embedding_model = "stub-model"
+        self.run.embedding_dimensions = DIMENSIONS
+        self.run.save(
+            update_fields=[
+                "embedding_provider",
+                "embedding_model",
+                "embedding_dimensions",
+            ]
+        )
+        result = self._make_result()
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_model_mismatch_rejected(self):
+        self.run.embedding_provider = "stub"
+        self.run.embedding_model = "other-model"
+        self.run.embedding_dimensions = DIMENSIONS
+        self.run.save(
+            update_fields=[
+                "embedding_provider",
+                "embedding_model",
+                "embedding_dimensions",
+            ]
+        )
+        result = self._make_result()
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_dimensions_mismatch_rejected(self):
+        self.run.embedding_provider = "stub"
+        self.run.embedding_model = "stub-model"
+        self.run.embedding_dimensions = 1024
+        self.run.save(
+            update_fields=[
+                "embedding_provider",
+                "embedding_model",
+                "embedding_dimensions",
+            ]
+        )
+        result = self._make_result()
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_missing_metadata_not_blocking(self):
+        """Run with no embedding metadata populated should not block
+        persistence when dimensions match the constant."""
+        self.run.embedding_provider = ""
+        self.run.embedding_model = ""
+        self.run.embedding_dimensions = None
+        self.run.save(
+            update_fields=[
+                "embedding_provider",
+                "embedding_model",
+                "embedding_dimensions",
+            ]
+        )
+        result = self._make_result()
+        count = services.persist_chunk_vectors(run=self.run, result=result)
+        self.assertEqual(count, len(self.chunks))
+
+    # --- Defensive validation ---
+
+    def test_none_result_raises_input_error(self):
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=None)
+
+    def test_none_run_raises_input_error(self):
+        result = self._make_result()
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=None, result=result)
+
+    def test_result_without_vectors_attribute(self):
+        class BadResult:
+            pass
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=BadResult())
+
+    def test_result_item_without_chunk_or_embedding(self):
+        class BadCV:
+            pass
+        result = EmbedChunksResult(
+            provider="stub",
+            model="stub-model",
+            dimensions=DIMENSIONS,
+            vectors=[BadCV()],
+        )
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_result_item_with_null_chunk(self):
+        emb = Embedding(index=0, vector=[0.1] * DIMENSIONS)
+        cv = ChunkVector(chunk=None, embedding=emb)
+        result = EmbedChunksResult(
+            provider="stub",
+            model="stub-model",
+            dimensions=DIMENSIONS,
+            vectors=[cv],
+        )
+        with self.assertRaises(VectorPersistenceInputError):
+            services.persist_chunk_vectors(run=self.run, result=result)
+
+    def test_large_numeric_values_accepted(self):
+        """Large but finite numeric values within PostgreSQL vector range
+        are accepted."""
+        vectors = [[1e10] * DIMENSIONS for _ in self.chunks]
+        result = self._make_result(vectors=vectors)
+        count = services.persist_chunk_vectors(run=self.run, result=result)
+        self.assertEqual(count, len(self.chunks))

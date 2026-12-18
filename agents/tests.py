@@ -1,0 +1,785 @@
+"""
+Tests for the agents app.
+
+Covers:
+- AgentExecution, ToolCallRecord, AgentApproval models.
+- Tool registry and read-only built-in tools.
+- Agent execution loop (run_agent) with fake LLM/embedding providers.
+- Approval lifecycle (create, decide, expire, unauthorized).
+- API endpoints (agent_run, approval_decide, agent_tools).
+- Tenant isolation and permission enforcement.
+
+Uses fake/mock providers — no real API calls.
+"""
+
+from __future__ import annotations
+
+import json
+from unittest.mock import patch, MagicMock
+
+from django.test import TestCase, override_settings
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.contrib.auth import get_user_model
+from django.test.client import Client
+from django.db import connection
+
+from organizations.models import Organization, Workspace, OrganizationMembership, WorkspaceMembership
+from knowledge.models import KnowledgeBase, Document, DocumentText, DocumentIndexRun, DocumentChunk, DocumentChunkVector
+from knowledge.rag.providers import LLMProvider, LLMResponse
+from knowledge.embeddings.exceptions import EmbeddingAPIError
+from agents import services
+from agents.models import AgentExecution, ToolCallRecord, AgentApproval
+from agents.tools import list_tools, get_tool, search_knowledge_base, get_source_details
+from conversations.models import Message
+from agents.exceptions import (
+    ToolNotFoundError,
+    ApprovalNotFoundError,
+    ApprovalAlreadyDecidedError,
+    ApprovalExpiredError,
+    ApprovalUnauthorizedError,
+)
+
+User = get_user_model()
+
+TEMP_MEDIA_ROOT = "/tmp/agents_test_media"
+
+
+class AgentServiceTestCase(TestCase):
+    """Base class with helper methods for agent test fixtures."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._media_root_override = override_settings(MEDIA_ROOT=TEMP_MEDIA_ROOT)
+        cls._media_root_override.enable()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._media_root_override.disable()
+        super().tearDownClass()
+
+    def create_user(self, email, password="password123", is_active=True, is_verified=True):
+        return User.objects.create_user(
+            email=email,
+            password=password,
+            is_active=is_active,
+            is_verified=is_verified,
+        )
+
+    def create_org(self, owner, name="Test Org", slug="test-org", is_active=True):
+        return Organization.objects.create(
+            owner=owner, name=name, slug=slug, is_active=is_active
+        )
+
+    def create_workspace(self, org, created_by, name="Test Workspace", slug="test-ws", is_active=True):
+        return Workspace.objects.create(
+            organization=org,
+            created_by=created_by,
+            name=name,
+            slug=slug,
+            is_active=is_active,
+        )
+
+    def create_org_membership(self, org, user, role="member", is_active=True):
+        return OrganizationMembership.objects.create(
+            organization=org, user=user, role=role, is_active=is_active
+        )
+
+    def create_ws_membership(self, workspace, user, role="member", is_active=True):
+        return WorkspaceMembership.objects.create(
+            workspace=workspace, user=user, role=role, is_active=is_active
+        )
+
+    def create_kb(self, workspace, created_by, name="Test KB", slug="test-kb", is_active=True):
+        return KnowledgeBase.objects.create(
+            workspace=workspace,
+            name=name,
+            slug=slug,
+            created_by=created_by,
+            is_active=is_active,
+        )
+
+    def create_conversation(self, workspace, knowledge_base, created_by, title="Test Conv", is_archived=False):
+        from conversations.models import Conversation
+        return Conversation.objects.create(
+            workspace=workspace,
+            knowledge_base=knowledge_base,
+            created_by=created_by,
+            title=title,
+            is_archived=is_archived,
+        )
+
+    def create_message(self, conversation, role, content):
+        from conversations.models import Message
+        return Message.objects.create(
+            conversation=conversation,
+            role=role,
+            content=content,
+        )
+
+    def create_doc_with_chunks_and_vectors(self, knowledge_base, uploaded_by):
+        """Create a completed document with chunks and vectors, set as active_index_run."""
+        document = Document.objects.create(
+            knowledge_base=knowledge_base,
+            original_filename="test.pdf",
+            file=None,
+            file_size=100,
+            content_type="application/pdf",
+            uploaded_by=uploaded_by,
+            status="completed",
+        )
+        DocumentText.objects.create(
+            document=document,
+            extracted_text="Sample document text for testing.",
+            extracted_at=None,
+            text_length=30,
+            checksum="abc123",
+        )
+        run = DocumentIndexRun.objects.create(
+            document=document,
+            status=DocumentIndexRun.STATUS_COMPLETED,
+            embedding_status=DocumentIndexRun.EMBEDDING_STATUS_COMPLETED,
+            embedding_dimensions=1536,
+        )
+        document.active_index_run = run
+        document.save(update_fields=["active_index_run"])
+        for i in range(3):
+            chunk = DocumentChunk.objects.create(
+                index_run=run,
+                chunk_index=i,
+                content=f"chunk {i} content",
+                content_hash="hash" + str(i),
+                char_offset_start=i * 10,
+                char_offset_end=(i + 1) * 10,
+            )
+            vec = [0.0] * 1536
+            vec[i] = 1.0
+            DocumentChunkVector.objects.create(chunk=chunk, embedding=vec)
+        return document
+
+
+class _FakeEmbeddingProvider:
+    provider_id = "fake-embed"
+    model_id = "fake-embed-model"
+    dimensions = 1536
+    max_batch_size = 10
+
+    def __init__(self, vector):
+        self._vector = vector
+
+    def embed_query(self, text):
+        return type("Embedding", (), {"index": 0, "vector": self._vector})()
+
+    def embed_many(self, texts):
+        return [
+            type("Embedding", (), {"index": i, "vector": self._vector})()
+            for i in range(len(texts))
+        ]
+
+
+class _FakeLLMProvider:
+    provider_id = "fake-llm"
+    model_id = "fake-llm-model"
+
+    def __init__(self, response="Final answer.", tool_calls=None, fail=False):
+        self._response = response
+        self._tool_calls = tool_calls or []
+        self.fail = fail
+        self.calls = []
+
+    def generate(self, *, system_prompt, user_prompt):
+        self.calls.append((system_prompt, user_prompt))
+        if self.fail:
+            from knowledge.rag.exceptions import LLMProviderAPIError
+            raise LLMProviderAPIError("LLM provider boom")
+        if self._tool_calls:
+            call = self._tool_calls.pop(0)
+            return LLMResponse(
+                content=f"TOOL_CALL: {json.dumps(call)}",
+                model=self.model_id,
+                provider_id=self.provider_id,
+            )
+        return LLMResponse(content=self._response, model=self.model_id, provider_id=self.provider_id)
+
+
+# ----------------------------------------------------------------------
+# 1. Tool registry tests
+# ----------------------------------------------------------------------
+
+
+class TestToolRegistry(TestCase):
+    def test_registered_tools(self):
+        tools_list = list_tools()
+        names = [t.name for t in tools_list]
+        self.assertIn("search_knowledge_base", names)
+        self.assertIn("get_source_details", names)
+
+    def test_get_tool_unknown(self):
+        with self.assertRaises(ToolNotFoundError):
+            get_tool("nonexistent_tool")
+
+
+# ----------------------------------------------------------------------
+# 2. Read-only tool tests
+# ----------------------------------------------------------------------
+
+
+class TestReadOnlyTools(AgentServiceTestCase):
+    def setUp(self):
+        self.owner = self.create_user("owner@example.com")
+        self.org = self.create_org(self.owner)
+        self.workspace = self.create_workspace(self.org, self.owner)
+        self.create_ws_membership(self.workspace, self.owner, role="admin")
+        self.create_org_membership(self.org, self.owner, role="admin")
+        self.kb = self.create_kb(self.workspace, self.owner)
+        self.document = self.create_doc_with_chunks_and_vectors(self.kb, self.owner)
+        self.embedding_provider = _FakeEmbeddingProvider([0.0] * 1536)
+
+    def test_search_knowledge_base_success(self):
+        result = search_knowledge_base(
+            arguments={"query": "chunk 0", "limit": 5},
+            knowledge_base=self.kb,
+            actor=self.owner,
+            embedding_provider=self.embedding_provider,
+        )
+        self.assertTrue(result.ok)
+        self.assertIn("chunks", result.data)
+        self.assertGreaterEqual(result.data["count"], 1)
+
+    def test_search_knowledge_base_cross_kb(self):
+        other_org = self.create_org(self.owner, slug="other-org")
+        other_ws = self.create_workspace(other_org, self.owner, slug="other-ws")
+        other_kb = self.create_kb(other_ws, self.owner, slug="other-kb")
+        result = search_knowledge_base(
+            arguments={"query": "chunk 0", "limit": 5},
+            knowledge_base=other_kb,
+            actor=self.owner,
+            embedding_provider=self.embedding_provider,
+        )
+        # Should return empty for other KB (no documents there)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.data["count"], 0)
+
+    def test_search_knowledge_base_invalid_args(self):
+        result = search_knowledge_base(
+            arguments={"query": ""},  # missing required 'query' is empty
+            knowledge_base=self.kb,
+            actor=self.owner,
+            embedding_provider=self.embedding_provider,
+        )
+        # Empty string query passes type check but semantic_search may reject
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error_category, "invalid_arguments")
+
+    def test_get_source_details_success(self):
+        from knowledge.models import DocumentChunk
+        chunk = DocumentChunk.objects.filter(
+            index_run__document=self.document
+        ).first()
+        result = get_source_details(
+            arguments={"chunk_ids": str(chunk.pk)},
+            knowledge_base=self.kb,
+            actor=self.owner,
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(result.data["count"], 1)
+        self.assertEqual(result.data["sources"][0]["chunk_id"], chunk.pk)
+
+    def test_get_source_details_cross_kb(self):
+        from knowledge.models import DocumentChunk
+        chunk = DocumentChunk.objects.filter(
+            index_run__document=self.document
+        ).first()
+        other_kb = self.create_kb(self.workspace, self.owner, slug="other-kb")
+        result = get_source_details(
+            arguments={"chunk_ids": str(chunk.pk)},
+            knowledge_base=other_kb,
+            actor=self.owner,
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(result.data["count"], 0)
+
+    def test_get_source_details_invalid_ids(self):
+        result = get_source_details(
+            arguments={"chunk_ids": "not-a-number"},
+            knowledge_base=self.kb,
+            actor=self.owner,
+        )
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error_category, "invalid_arguments")
+
+
+# ----------------------------------------------------------------------
+# 3. Agent execution tests
+# ----------------------------------------------------------------------
+
+
+class TestAgentExecution(AgentServiceTestCase):
+    def setUp(self):
+        self.owner = self.create_user("owner@example.com")
+        self.viewer = self.create_user("viewer@example.com")
+        self.org = self.create_org(self.owner)
+        self.workspace = self.create_workspace(self.org, self.owner)
+        self.create_ws_membership(self.workspace, self.owner, role="admin")
+        self.create_ws_membership(self.workspace, self.viewer, role="viewer")
+        self.create_org_membership(self.org, self.viewer, role="viewer")
+        self.kb = self.create_kb(self.workspace, self.owner)
+        self.document = self.create_doc_with_chunks_and_vectors(self.kb, self.owner)
+        self.conversation = self.create_conversation(
+            self.workspace, self.kb, self.owner
+        )
+
+    def test_agent_run_success(self):
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Final answer based on context.")
+
+        result = services.run_agent(
+            conversation=self.conversation,
+            actor=self.owner,
+            query_text="What is in the documents?",
+            embedding_provider=emb_provider,
+            llm_provider=llm_provider,
+        )
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.final_answer, "Final answer based on context.")
+        self.assertEqual(result.error_category, "")
+        self.assertEqual(result.error_message, "")
+
+    def test_agent_run_llm_failure(self):
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(fail=True)
+
+        result = services.run_agent(
+            conversation=self.conversation,
+            actor=self.owner,
+            query_text="Anything",
+            embedding_provider=emb_provider,
+            llm_provider=llm_provider,
+        )
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.error_category, "execution_failed")
+
+    def test_agent_run_iteration_limit(self):
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        # LLM keeps requesting tool calls, never gives final answer
+        llm_provider = _FakeLLMProvider(
+            tool_calls=[
+                {"tool_name": "search_knowledge_base", "arguments": {"query": "q1"}},
+                {"tool_name": "search_knowledge_base", "arguments": {"query": "q2"}},
+                {"tool_name": "search_knowledge_base", "arguments": {"query": "q3"}},
+            ],
+            response="Still no answer.",
+        )
+
+        result = services.run_agent(
+            conversation=self.conversation,
+            actor=self.owner,
+            query_text="Test",
+            embedding_provider=emb_provider,
+            llm_provider=llm_provider,
+            max_iterations=2,
+        )
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.error_category, "limit_reached")
+
+    def test_agent_run_cross_tenant_conversation(self):
+        other_org = self.create_org(self.owner, slug="other-org")
+        other_ws = self.create_workspace(other_org, self.owner, slug="other-ws")
+        other_kb = self.create_kb(other_ws, self.owner, slug="other-kb")
+        other_conv = self.create_conversation(other_ws, other_kb, self.owner)
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Answer")
+
+        with self.assertRaises(PermissionDenied):
+            services.run_agent(
+                conversation=other_conv,
+                actor=self.owner,
+                query_text="Hello",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+            )
+
+    def test_agent_run_viewer_denied(self):
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Answer")
+
+        with self.assertRaises(PermissionDenied):
+            services.run_agent(
+                conversation=self.conversation,
+                actor=self.viewer,
+                query_text="Hello",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+            )
+
+    def test_agent_run_empty_query(self):
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Answer")
+
+        with self.assertRaises(ValidationError):
+            services.run_agent(
+                conversation=self.conversation,
+                actor=self.owner,
+                query_text="   ",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+            )
+
+    def test_agent_run_kb_scope_enforced(self):
+        """Agent run must use the conversation's KB, not an arbitrary one."""
+        other_kb = self.create_kb(self.workspace, self.owner, slug="other-kb")
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Answer")
+
+        result = services.run_agent(
+            conversation=self.conversation,
+            actor=self.owner,
+            query_text="Hello",
+            embedding_provider=emb_provider,
+            llm_provider=llm_provider,
+        )
+        # Execution record must point to self.kb (conversation's KB), not other_kb
+        exec_record = AgentExecution.objects.get(pk=result.execution_id)
+        self.assertEqual(exec_record.knowledge_base_id, self.kb.id)
+        self.assertNotEqual(exec_record.knowledge_base_id, other_kb.id)
+
+
+# ----------------------------------------------------------------------
+# 4. Approval lifecycle tests
+# ----------------------------------------------------------------------
+
+
+class TestApprovalLifecycle(AgentServiceTestCase):
+    def setUp(self):
+        self.owner = self.create_user("owner@example.com")
+        self.approver = self.create_user("approver@example.com")
+        self.org = self.create_org(self.owner)
+        self.workspace = self.create_workspace(self.org, self.owner)
+        self.create_ws_membership(self.workspace, self.owner, role="admin")
+        self.create_ws_membership(self.workspace, self.approver, role="admin")
+        self.create_org_membership(self.org, self.approver, role="admin")
+        self.kb = self.create_kb(self.workspace, self.owner)
+        self.conversation = self.create_conversation(
+            self.workspace, self.kb, self.owner
+        )
+        self.execution = AgentExecution.objects.create(
+            conversation=self.conversation,
+            requesting_user=self.owner,
+            workspace=self.workspace,
+            knowledge_base=self.kb,
+            query_text="Test query",
+            status=AgentExecution.Status.RUNNING,
+        )
+
+    def test_create_approval(self):
+        approval = services.create_approval(
+            execution=self.execution,
+            requesting_user=self.owner,
+            workspace=self.workspace,
+            conversation=self.conversation,
+            action_type="mock_action",
+            action_payload={"key": "value"},
+        )
+        self.assertEqual(approval.status, AgentApproval.Status.PENDING)
+        self.assertEqual(approval.action_type, "mock_action")
+        self.assertEqual(approval.action_payload, {"key": "value"})
+
+    def test_approve_approval(self):
+        approval = services.create_approval(
+            execution=self.execution,
+            requesting_user=self.owner,
+            workspace=self.workspace,
+            conversation=self.conversation,
+            action_type="mock_action",
+            action_payload={},
+        )
+        result = services.decide_approval(
+            approval=approval,
+            approving_user=self.approver,
+            decision="approved",
+        )
+        self.assertEqual(result.status, AgentApproval.Status.APPROVED)
+        self.assertEqual(result.approving_user, self.approver)
+        self.assertIsNotNone(result.decided_at)
+
+    def test_reject_approval(self):
+        approval = services.create_approval(
+            execution=self.execution,
+            requesting_user=self.owner,
+            workspace=self.workspace,
+            conversation=self.conversation,
+            action_type="mock_action",
+            action_payload={},
+        )
+        result = services.decide_approval(
+            approval=approval,
+            approving_user=self.approver,
+            decision="rejected",
+        )
+        self.assertEqual(result.status, AgentApproval.Status.REJECTED)
+
+    def test_approve_already_decided(self):
+        approval = services.create_approval(
+            execution=self.execution,
+            requesting_user=self.owner,
+            workspace=self.workspace,
+            conversation=self.conversation,
+            action_type="mock_action",
+            action_payload={},
+        )
+        services.decide_approval(
+            approval=approval,
+            approving_user=self.approver,
+            decision="approved",
+        )
+        with self.assertRaises(ApprovalAlreadyDecidedError):
+            services.decide_approval(
+                approval=approval,
+                approving_user=self.approver,
+                decision="rejected",
+            )
+
+    def test_approve_expired(self):
+        from django.utils import timezone
+        approval = services.create_approval(
+            execution=self.execution,
+            requesting_user=self.owner,
+            workspace=self.workspace,
+            conversation=self.conversation,
+            action_type="mock_action",
+            action_payload={},
+            expires_in_seconds=-1,  # already expired
+        )
+        # Manually expire it
+        approval.expires_at = timezone.now() - timezone.timedelta(seconds=1)
+        approval.save(update_fields=["expires_at"])
+        with self.assertRaises(ApprovalExpiredError):
+            services.decide_approval(
+                approval=approval,
+                approving_user=self.approver,
+                decision="approved",
+            )
+
+    def test_approve_unauthorized_user(self):
+        outsider = self.create_user("outsider@example.com")
+        approval = services.create_approval(
+            execution=self.execution,
+            requesting_user=self.owner,
+            workspace=self.workspace,
+            conversation=self.conversation,
+            action_type="mock_action",
+            action_payload={},
+        )
+        with self.assertRaises(ApprovalUnauthorizedError):
+            services.decide_approval(
+                approval=approval,
+                approving_user=outsider,
+                decision="approved",
+            )
+
+
+# ----------------------------------------------------------------------
+# 5. Agent API tests
+# ----------------------------------------------------------------------
+
+
+class TestAgentAPI(AgentServiceTestCase):
+    def setUp(self):
+        self.owner = self.create_user("owner@example.com")
+        self.viewer = self.create_user("viewer@example.com")
+        self.org = self.create_org(self.owner)
+        self.workspace = self.create_workspace(self.org, self.owner)
+        self.create_ws_membership(self.workspace, self.owner, role="admin")
+        self.create_ws_membership(self.workspace, self.viewer, role="viewer")
+        self.create_org_membership(self.org, self.viewer, role="viewer")
+        self.kb = self.create_kb(self.workspace, self.owner)
+        self.kb_b = self.create_kb(self.workspace, self.owner, name="KB B", slug="kb-b")
+        self.document = self.create_doc_with_chunks_and_vectors(self.kb, self.owner)
+        self.conversation = self.create_conversation(
+            self.workspace, self.kb, self.owner
+        )
+        self.execution = AgentExecution.objects.create(
+            conversation=self.conversation,
+            requesting_user=self.owner,
+            workspace=self.workspace,
+            knowledge_base=self.kb,
+            query_text="Test query",
+            status=AgentExecution.Status.RUNNING,
+        )
+        self.client = Client()
+
+    def _login(self, user):
+        self.client.login(email=user.email, password="password123")
+
+    def test_agent_tools_endpoint(self):
+        self._login(self.owner)
+        resp = self.client.get(
+            f"/agents/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/tools/"
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["ok"])
+        tool_names = [t["name"] for t in data["tools"]]
+        self.assertIn("search_knowledge_base", tool_names)
+        self.assertIn("get_source_details", tool_names)
+
+    def test_agent_run_api_success(self):
+        self._login(self.owner)
+        query_vec = [0.0] * 1536
+        query_vec[0] = 1.0
+
+        with patch("agents.views.OpenAIEmbeddingProvider") as mock_emb_cls, \
+             patch("agents.views.OpenAILLMProvider") as mock_llm_cls:
+            mock_emb = MagicMock()
+            mock_emb.embed_query.return_value = type(
+                "Embedding", (), {"index": 0, "vector": query_vec}
+            )()
+            mock_emb_cls.return_value = mock_emb
+
+            mock_llm = MagicMock()
+            mock_llm.generate.return_value = LLMResponse(
+                content="Final answer.",
+                model="fake-model",
+                provider_id="fake-llm",
+            )
+            mock_llm_cls.return_value = mock_llm
+
+            resp = self.client.post(
+                f"/agents/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/{self.conversation.id}/agent/run/",
+                data=json.dumps({"query": "Hello"}),
+                content_type="application/json",
+            )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["execution"]["final_answer"], "Final answer.")
+
+    def test_agent_run_api_success_persists_messages(self):
+        self._login(self.owner)
+        query_vec = [0.0] * 1536
+        query_vec[0] = 1.0
+
+        with patch("agents.views.OpenAIEmbeddingProvider") as mock_emb_cls, \
+             patch("agents.views.OpenAILLMProvider") as mock_llm_cls:
+            mock_emb = MagicMock()
+            mock_emb.embed_query.return_value = type(
+                "Embedding", (), {"index": 0, "vector": query_vec}
+            )()
+            mock_emb_cls.return_value = mock_emb
+
+            mock_llm = MagicMock()
+            mock_llm.generate.return_value = LLMResponse(
+                content="Final answer.",
+                model="fake-model",
+                provider_id="fake-llm",
+            )
+            mock_llm_cls.return_value = mock_llm
+
+            resp = self.client.post(
+                f"/agents/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/{self.conversation.id}/agent/run/",
+                data=json.dumps({"query": "Hello"}),
+                content_type="application/json",
+            )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["ok"])
+
+        # Exactly one user message and one assistant message persisted.
+        user_messages = Message.objects.filter(
+            conversation=self.conversation, role=Message.Role.USER
+        )
+        assistant_messages = Message.objects.filter(
+            conversation=self.conversation, role=Message.Role.ASSISTANT
+        )
+        self.assertEqual(user_messages.count(), 1)
+        self.assertEqual(assistant_messages.count(), 1)
+        self.assertEqual(user_messages.first().content, "Hello")
+        self.assertEqual(assistant_messages.first().content, "Final answer.")
+
+    def test_agent_run_api_failure_persists_user_message_only(self):
+        self._login(self.owner)
+
+        with patch("agents.views.OpenAIEmbeddingProvider") as mock_emb_cls, \
+             patch("agents.views.OpenAILLMProvider") as mock_llm_cls:
+            mock_emb = MagicMock()
+            mock_emb.embed_query.return_value = type(
+                "Embedding", (), {"index": 0, "vector": [0.0] * 1536}
+            )()
+            mock_emb_cls.return_value = mock_emb
+
+            # LLM provider fails -> agent run fails, no assistant message.
+            mock_llm = MagicMock()
+            mock_llm.generate.side_effect = RuntimeError("provider down")
+            mock_llm_cls.return_value = mock_llm
+
+            resp = self.client.post(
+                f"/agents/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/{self.conversation.id}/agent/run/",
+                data=json.dumps({"query": "Hello"}),
+                content_type="application/json",
+            )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["execution"]["status"], "failed")
+
+        # User message persisted, no assistant message fabricated.
+        user_messages = Message.objects.filter(
+            conversation=self.conversation, role=Message.Role.USER
+        )
+        assistant_messages = Message.objects.filter(
+            conversation=self.conversation, role=Message.Role.ASSISTANT
+        )
+        self.assertEqual(user_messages.count(), 1)
+        self.assertEqual(assistant_messages.count(), 0)
+        self.assertEqual(user_messages.first().content, "Hello")
+
+    def test_agent_run_api_kb_mismatch(self):
+        self._login(self.owner)
+        conv_b = self.create_conversation(
+            self.workspace, self.kb_b, self.owner
+        )
+        resp = self.client.post(
+            f"/agents/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/{conv_b.id}/agent/run/",
+            data=json.dumps({"query": "Hello"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_agent_run_api_viewer_denied(self):
+        self._login(self.viewer)
+        resp = self.client.post(
+            f"/agents/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/{self.conversation.id}/agent/run/",
+            data=json.dumps({"query": "Hello"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_agent_run_api_empty_query(self):
+        self._login(self.owner)
+        resp = self.client.post(
+            f"/agents/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/{self.conversation.id}/agent/run/",
+            data=json.dumps({"query": "   "}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_approval_decide_endpoint(self):
+        self._login(self.owner)
+        approval = services.create_approval(
+            execution=self.execution,
+            requesting_user=self.owner,
+            workspace=self.workspace,
+            conversation=self.conversation,
+            action_type="mock_action",
+            action_payload={},
+        )
+        resp = self.client.post(
+            f"/agents/{self.org.slug}/{self.workspace.slug}/conversations/{self.conversation.id}/agent/approvals/{approval.id}/decide/",
+            data=json.dumps({"decision": "approved"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["approval"]["status"], "approved")
