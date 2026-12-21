@@ -1,0 +1,143 @@
+from django.urls import path
+
+from . import views
+
+app_name = "organizations"
+
+urlpatterns = [
+    path(
+        "<slug:org_slug>/",
+        views.organization_detail,
+        name="org_detail",
+    ),
+    path(
+        "<slug:org_slug>/edit/",
+        views.organization_update,
+        name="org_update",
+    ),
+    path(
+        "<slug:org_slug>/memberships/",
+        views.organization_memberships,
+        name="org_memberships",
+    ),
+    # Organization membership management
+    path(
+        "<slug:org_slug>/memberships/add/",
+        views.organization_membership_add,
+        name="org_membership_add",
+    ),
+    path(
+        "<slug:org_slug>/memberships/<int:user_id>/role/",
+        views.organization_membership_role,
+        name="org_membership_role",
+    ),
+    path(
+        "<slug:org_slug>/memberships/<int:user_id>/deactivate/",
+        views.organization_membership_deactivate,
+        name="org_membership_deactivate",
+    ),
+    path(
+        "<slug:org_slug>/memberships/<int:user_id>/reactivate/",
+        views.organization_membership_reactivate,
+        name="org_membership_reactivate",
+    ),
+    path(
+        "<slug:org_slug>/workspaces/create/",
+        views.workspace_create,
+        name="workspace_create",
+    ),
+    path(
+        "<slug:org_slug>/workspaces/<slug:workspace_slug>/edit/",
+        views.workspace_update,
+        name="workspace_update",
+    ),
+    path(
+        "<slug:org_slug>/workspaces/<slug:workspace_slug>/select/",
+        views.workspace_select,
+        name="workspace_select",
+    ),
+    path(
+        "<slug:org_slug>/workspaces/<slug:workspace_slug>/reactivate/",
+        views.workspace_reactivate,
+        name="workspace_reactivate",
+    ),
+    path(
+        "<slug:org_slug>/workspaces/<slug:workspace_slug>/memberships/",
+        views.workspace_memberships,
+        name="workspace_memberships",
+    ),
+    # Workspace membership management
+    path(
+        "<slug:org_slug>/workspaces/<slug:workspace_slug>/memberships/add/",
+        views.workspace_membership_add,
+        name="workspace_membership_add",
+    ),
+    path(
+        "<slug:org_slug>/workspaces/<slug:workspace_slug>/memberships/<int:user_id>/role/",
+        views.workspace_membership_role,
+        name="workspace_membership_role",
+    ),
+    path(
+        "<slug:org_slug>/workspaces/<slug:workspace_slug>/memberships/<int:user_id>/deactivate/",
+        views.workspace_membership_deactivate,
+        name="workspace_membership_deactivate",
+    ),
+    path(
+        "<slug:org_slug>/workspaces/<slug:workspace_slug>/memberships/<int:user_id>/reactivate/",
+        views.workspace_membership_reactivate,
+        name="workspace_membership_reactivate",
+    ),
+    # Invitation management (organization)
+    path(
+        "<slug:org_slug>/invitations/",
+        views.organization_invitations,
+        name="org_invitations",
+    ),
+    path(
+        "<slug:org_slug>/invitations/send/",
+        views.organization_invite_send,
+        name="org_invite_send",
+    ),
+    path(
+        "<slug:org_slug>/invitations/<int:invitation_id>/resend/",
+        views.organization_invite_resend,
+        name="org_invite_resend",
+    ),
+    path(
+        "<slug:org_slug>/invitations/<int:invitation_id>/revoke/",
+        views.organization_invite_revoke,
+        name="org_invite_revoke",
+    ),
+    # Invitation management (workspace)
+    path(
+        "<slug:org_slug>/workspaces/<slug:workspace_slug>/invitations/",
+        views.workspace_invitations,
+        name="workspace_invitations",
+    ),
+    path(
+        "<slug:org_slug>/workspaces/<slug:workspace_slug>/invitations/send/",
+        views.workspace_invite_send,
+        name="workspace_invite_send",
+    ),
+    path(
+        "<slug:org_slug>/workspaces/<slug:workspace_slug>/invitations/<int:invitation_id>/resend/",
+        views.workspace_invite_resend,
+        name="workspace_invite_resend",
+    ),
+    path(
+        "<slug:org_slug>/workspaces/<slug:workspace_slug>/invitations/<int:invitation_id>/revoke/",
+        views.workspace_invite_revoke,
+        name="workspace_invite_revoke",
+    ),
+    # Invitation acceptance (POST-only)
+    path(
+        "invitations/organization/accept/<str:token>/",
+        views.accept_organization_invitation_view,
+        name="accept_organization_invitation",
+    ),
+    path(
+        "invitations/workspace/accept/<str:token>/",
+        views.accept_workspace_invitation_view,
+        name="accept_workspace_invitation",
+    ),
+]

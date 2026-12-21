@@ -100,6 +100,195 @@ def create_knowledge_base(*, actor, workspace, data):
     return kb
 
 
+def update_knowledge_base(*, actor, workspace, kb_slug, data):
+    """Update a KnowledgeBase's name, slug, and description.
+
+    Requires:
+      - Active actor
+      - Active workspace and organization
+      - can_write_workspace_content(actor, workspace)
+      - The KnowledgeBase exists in the workspace
+    """
+    if not actor.is_active:
+        raise ValidationError("User is not active and cannot update a knowledge base.")
+
+    if not workspace.is_active:
+        raise ValidationError(
+            "Cannot update a knowledge base in an inactive workspace."
+        )
+
+    if not workspace.organization.is_active:
+        raise ValidationError(
+            "Cannot update a knowledge base in a workspace belonging to an inactive organization."
+        )
+
+    if not can_write_workspace_content(actor, workspace):
+        raise PermissionDenied(
+            "You do not have permission to update knowledge bases in this workspace."
+        )
+
+    try:
+        kb = KnowledgeBase.objects.get(workspace=workspace, slug=kb_slug)
+    except KnowledgeBase.DoesNotExist:
+        raise ValidationError("Knowledge base not found.")
+
+    name = (data.get("name") or "").strip()
+    slug = (data.get("slug") or "").strip()
+    description = (data.get("description") or "").strip()
+
+    if not name:
+        raise ValidationError("Name is required.")
+    if not slug:
+        raise ValidationError("Slug is required.")
+
+    if (
+        KnowledgeBase.objects.filter(workspace=workspace, slug=slug)
+        .exclude(pk=kb.pk)
+        .exists()
+    ):
+        raise ValidationError(
+            "A knowledge base with this slug already exists in this workspace."
+        )
+
+    kb.name = name
+    kb.slug = slug
+    kb.description = description
+    kb.save()
+    return kb
+
+
+def delete_knowledge_base(*, actor, workspace, kb_slug):
+    """Delete a KnowledgeBase and its related documents.
+
+    Deletion cascades to the KnowledgeBase's documents (FK on_delete=CASCADE).
+
+    Requires:
+      - Active actor
+      - Active workspace and organization
+      - can_write_workspace_content(actor, workspace)
+      - The KnowledgeBase exists in the workspace
+    """
+    if not actor.is_active:
+        raise ValidationError("User is not active and cannot delete a knowledge base.")
+
+    if not workspace.is_active:
+        raise ValidationError(
+            "Cannot delete a knowledge base in an inactive workspace."
+        )
+
+    if not workspace.organization.is_active:
+        raise ValidationError(
+            "Cannot delete a knowledge base in a workspace belonging to an inactive organization."
+        )
+
+    if not can_write_workspace_content(actor, workspace):
+        raise PermissionDenied(
+            "You do not have permission to delete knowledge bases in this workspace."
+        )
+
+    try:
+        kb = KnowledgeBase.objects.get(workspace=workspace, slug=kb_slug)
+    except KnowledgeBase.DoesNotExist:
+        raise ValidationError("Knowledge base not found.")
+
+    kb_name = kb.name
+    kb.delete()
+    return kb_name
+
+
+def delete_document(*, actor, document_id):
+    """Delete a Document and its stored file.
+
+    Deletion cascades to DocumentText, DocumentIndexRun, DocumentChunk, and
+    DocumentChunkVector via FK on_delete=CASCADE. The physical stored file
+    is removed explicitly because Django does not auto-delete FileField
+    storage on model deletion.
+
+    Requires:
+      - Active actor
+      - Document exists and actor has content access (tenant isolation)
+      - Active workspace and organization
+      - can_write_workspace_content(actor, workspace)
+    """
+    if not actor.is_active:
+        raise ValidationError("User is not active and cannot delete documents.")
+
+    document = get_authorized_document(
+        actor=actor, document_id=document_id, purpose="content"
+    )
+    workspace = document.knowledge_base.workspace
+
+    if not workspace.is_active:
+        raise ValidationError(
+            "Cannot delete a document in an inactive workspace."
+        )
+
+    if not workspace.organization.is_active:
+        raise ValidationError(
+            "Cannot delete a document in a workspace belonging to an inactive organization."
+        )
+
+    if not can_write_workspace_content(actor, workspace):
+        raise PermissionDenied(
+            "You do not have permission to delete documents in this workspace."
+        )
+
+    # Remove the physical file from storage before deleting the model row.
+    # Django does not auto-delete FileField storage on model deletion.
+    if document.file and document.file.storage.exists(document.file.name):
+        document.file.storage.delete(document.file.name)
+
+    document_name = document.original_filename
+    document.delete()
+    return document_name
+
+
+def retry_document_processing(*, actor, document_id):
+    """Retry text extraction and indexing for a failed or pending Document.
+
+    Delegates to ``process_document_text``, which only transitions documents
+    with status ``pending`` or ``failed`` to ``processing``. Completed or
+    already-processing documents are returned unchanged.
+
+    Requires:
+      - Active actor
+      - Document exists and actor has content access (tenant isolation)
+      - Active workspace and organization
+      - can_write_workspace_content(actor, workspace)
+    """
+    if not actor.is_active:
+        raise ValidationError(
+            "User is not active and cannot retry document processing."
+        )
+
+    document = get_authorized_document(
+        actor=actor, document_id=document_id, purpose="content"
+    )
+    workspace = document.knowledge_base.workspace
+
+    if not workspace.is_active:
+        raise ValidationError(
+            "Cannot retry document processing in an inactive workspace."
+        )
+
+    if not workspace.organization.is_active:
+        raise ValidationError(
+            "Cannot retry document processing in a workspace belonging to an inactive organization."
+        )
+
+    if not can_write_workspace_content(actor, workspace):
+        raise PermissionDenied(
+            "You do not have permission to retry document processing in this workspace."
+        )
+
+    if document.status not in ("pending", "failed"):
+        raise ValidationError(
+            f"Document processing cannot be retried from status '{document.status}'."
+        )
+
+    return process_document_text(document=document)
+
+
 def upload_document(*, actor, knowledge_base, uploaded_file):
     """Upload a document to a KnowledgeBase.
 

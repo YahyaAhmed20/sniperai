@@ -1,0 +1,217 @@
+{% extends 'core/base.html' %}
+{% load i18n static %}
+
+{% block title %}{{ document.original_filename }} | {% translate 'Document' %}{% endblock %}
+
+{% block content %}
+<div class="container mt-4">
+    <nav>
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item">
+                <a href="{% url 'core:home' %}">{% translate 'Home' %}</a>
+            </li>
+            <li class="breadcrumb-item">
+                <a
+                    href="{% url 'knowledge:list' org_slug=workspace.organization.slug workspace_slug=workspace.slug %}"
+                >
+                    {{ workspace.name }}
+                </a>
+            </li>
+            <li class="breadcrumb-item">
+                <a
+                    href="{% url 'knowledge:detail' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug %}"
+                >
+                    {{ knowledge_base.name }}
+                </a>
+            </li>
+            <li class="breadcrumb-item active">{{ document.original_filename }}</li>
+        </ol>
+    </nav>
+
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <div>
+            <h1 class="h3">{{ document.original_filename }}</h1>
+            <p class="text-muted">{{ knowledge_base.name }}</p>
+        </div>
+        <div class="d-flex gap-2">
+            {% if can_read %}
+            <a
+                href="{% url 'knowledge:download' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug document_id=document.id %}"
+                class="btn btn-outline-primary"
+            >
+                {% translate 'Download' %}
+            </a>
+            {% endif %}
+            {% if can_retry %}
+            <form
+                method="post"
+                action="{% url 'knowledge:document_retry' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug document_id=document.id %}"
+                class="d-inline"
+            >
+                {% csrf_token %}
+                <button type="submit" class="btn btn-warning">
+                    {% translate 'Retry Processing' %}
+                </button>
+            </form>
+            {% endif %}
+            {% if can_write %}
+            <a
+                href="{% url 'knowledge:document_delete' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug document_id=document.id %}"
+                class="btn btn-outline-danger"
+            >
+                {% translate 'Delete' %}
+            </a>
+            {% endif %}
+            <a
+                href="{% url 'knowledge:detail' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug %}"
+                class="btn btn-outline-secondary"
+            >
+                {% translate 'Back to Knowledge Base' %}
+            </a>
+        </div>
+    </div>
+
+    {% if messages %}
+        {% for message in messages %}
+        <div class="alert alert-{{ message.tags }} alert-dismissible fade show" role="alert">
+            {{ message }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="{% translate 'Close' %}"></button>
+        </div>
+        {% endfor %}
+    {% endif %}
+
+    <div class="card mb-4">
+        <div class="card-body">
+            <div class="row">
+                <div class="col-md-6">
+                    <dl class="row small">
+                        <dt class="col-sm-4">{% translate 'Status' %}</dt>
+                        <dd class="col-sm-8">
+                            <span
+                                class="badge bg-{% if document.status == 'completed' %}success{% elif document.status == 'failed' %}danger{% elif document.status == 'processing' %}warning{% else %}secondary{% endif %}"
+                            >
+                                {{ document.get_status_display }}
+                            </span>
+                        </dd>
+                        <dt class="col-sm-4">{% translate 'File Size' %}</dt>
+                        <dd class="col-sm-8">{{ document.file_size }} bytes</dd>
+                        <dt class="col-sm-4">{% translate 'Content Type' %}</dt>
+                        <dd class="col-sm-8">{{ document.content_type|default:"—" }}</dd>
+                        <dt class="col-sm-4">{% translate 'SHA-256' %}</dt>
+                        <dd class="col-sm-8"><code>{{ document.file_hash|default:"—" }}</code></dd>
+                        <dt class="col-sm-4">{% translate 'Uploaded By' %}</dt>
+                        <dd class="col-sm-8">{{ document.uploaded_by.email }}</dd>
+                        <dt class="col-sm-4">{% translate 'Created' %}</dt>
+                        <dd class="col-sm-8">{{ document.created_at|date:"Y-m-d H:i" }}</dd>
+                        {% if document.processed_at %}
+                        <dt class="col-sm-4">{% translate 'Processed' %}</dt>
+                        <dd class="col-sm-8">{{ document.processed_at|date:"Y-m-d H:i" }}</dd>
+                        {% endif %}
+                    </dl>
+                </div>
+                <div class="col-md-6">
+                    {% if document.error_message %}
+                    <div class="alert alert-danger">
+                        <strong>{% translate 'Error' %}:</strong> {{ document.error_message }}
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card mb-4">
+        <div class="card-header">
+            <h5 class="card-title mb-0">{% translate 'Indexing Runs' %}</h5>
+        </div>
+        <div class="card-body">
+            {% if index_runs %}
+            <div class="table-responsive">
+                <table class="table table-hover align-middle">
+                    <thead>
+                        <tr>
+                            <th>{% translate 'Run ID' %}</th>
+                            <th>{% translate 'Status' %}</th>
+                            <th>{% translate 'Chunks' %}</th>
+                            <th>{% translate 'Embedding' %}</th>
+                            <th>{% translate 'Started' %}</th>
+                            <th>{% translate 'Completed' %}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for run in index_runs %}
+                        <tr>
+                            <td>#{{ run.id }}</td>
+                            <td>
+                                <span
+                                    class="badge bg-{% if run.status == 'completed' %}success{% elif run.status == 'failed' %}danger{% else %}warning{% endif %}"
+                                >
+                                    {{ run.get_status_display }}
+                                </span>
+                            </td>
+                            <td>{{ run.chunk_count }}</td>
+                            <td>
+                                <span
+                                    class="badge bg-{% if run.embedding_status == 'completed' %}success{% elif run.embedding_status == 'failed' %}danger{% elif run.embedding_status == 'started' %}warning{% else %}secondary{% endif %}"
+                                >
+                                    {{ run.get_embedding_status_display }}
+                                </span>
+                            </td>
+                            <td>{{ run.started_at|date:"Y-m-d H:i" }}</td>
+                            <td>{{ run.completed_at|date:"Y-m-d H:i"|default:"—" }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <div class="alert alert-info">
+                {% translate 'No indexing runs yet.' %}
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <h5 class="card-title mb-0">{% translate 'Chunks' %}</h5>
+        </div>
+        <div class="card-body">
+            {% if index_runs %}
+            {% with latest_run=index_runs.first %}
+            {% if latest_run.chunks.exists %}
+            <div class="table-responsive">
+                <table class="table table-hover align-middle table-sm">
+                    <thead>
+                        <tr>
+                            <th>{% translate '#' %}</th>
+                            <th>{% translate 'Content' %}</th>
+                            <th>{% translate 'Chars' %}</th>
+                            <th>{% translate 'Page' %}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for chunk in latest_run.chunks.all %}
+                        <tr>
+                            <td>{{ chunk.chunk_index }}</td>
+                            <td>
+                                {{ chunk.content|truncatechars:200 }}
+                            </td>
+                            <td>{{ chunk.char_offset_start }} - {{ chunk.char_offset_end }}</td>
+                            <td>{{ chunk.page_number|default:"—" }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <div class="alert alert-info">
+                {% translate 'No chunks available for the latest indexing run.' %}
+            </div>
+            {% endif %}
+            {% endwith %}
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endblock %}

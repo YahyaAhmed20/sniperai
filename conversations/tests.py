@@ -24,11 +24,12 @@ from __future__ import annotations
 import json
 from unittest.mock import patch, MagicMock
 
-from django.test import TestCase, override_settings
+from django.test import TestCase, SimpleTestCase, override_settings
 from django.core.exceptions import ValidationError, PermissionDenied
 from django.contrib.auth import get_user_model
 from django.test.client import Client
 from django.db import connection
+from django.urls import reverse, resolve
 
 from organizations.models import Organization, Workspace, OrganizationMembership, WorkspaceMembership
 from knowledge.models import KnowledgeBase, Document, DocumentText, DocumentIndexRun, DocumentChunk, DocumentChunkVector
@@ -1086,3 +1087,85 @@ class TestChatInterface(ConversationServiceTestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "KB-A Conv")
         self.assertNotContains(resp, "KB-B Conv")
+
+
+# ----------------------------------------------------------------------
+# 5. Conversation URL Tests
+# ----------------------------------------------------------------------
+
+
+class TestConversationURLs(SimpleTestCase):
+    """URL reverse/resolve checks for KB-scoped conversation endpoints.
+
+    These tests exercise the URL configuration only (no database), confirming
+    that every KB-scoped conversation endpoint uses the slug converter for
+    org/workspace/KB and that ``conversations:chat`` carries the KB context.
+    """
+
+    _kwargs = {
+        "org_slug": "acme",
+        "workspace_slug": "ws-1",
+        "kb_slug": "kb-a",
+        "conversation_id": 9,
+    }
+
+    def _pattern(self, name):
+        from conversations import urls as conv_urls
+
+        patterns = {
+            p.name: p.pattern
+            for p in conv_urls.urlpatterns
+            if getattr(p, "name", None)
+        }
+        return str(patterns[name])
+
+    def test_chat_url_reverse_includes_kb_context(self):
+        """conversations:chat reverses to /<org>/<ws>/<kb>/chat/."""
+        url = reverse(
+            "conversations:chat",
+            kwargs={
+                "org_slug": self._kwargs["org_slug"],
+                "workspace_slug": self._kwargs["workspace_slug"],
+                "kb_slug": self._kwargs["kb_slug"],
+            },
+        )
+        self.assertEqual(url, "/conversations/acme/ws-1/kb-a/chat/")
+        match = resolve(url)
+        self.assertEqual(match.namespace, "conversations")
+        self.assertEqual(match.url_name, "chat")
+        self.assertEqual(
+            match.kwargs,
+            {
+                "org_slug": "acme",
+                "workspace_slug": "ws-1",
+                "kb_slug": "kb-a",
+            },
+        )
+
+    def test_all_kb_scoped_urls_use_slug_converter(self):
+        """archive/delete use the slug converter, consistent with the rest."""
+        for name in ("list_create", "detail_send", "archive", "delete", "chat"):
+            desc = self._pattern(name)
+            self.assertIn("<slug:org_slug>", desc, name)
+            self.assertIn("<slug:workspace_slug>", desc, name)
+            self.assertIn("<slug:kb_slug>", desc, name)
+
+    def test_archive_and_delete_reverse_consistently(self):
+        conv_id = self._kwargs["conversation_id"]
+        base = {
+            "org_slug": self._kwargs["org_slug"],
+            "workspace_slug": self._kwargs["workspace_slug"],
+            "kb_slug": self._kwargs["kb_slug"],
+        }
+        archive_url = reverse("conversations:archive", kwargs={**base, "conversation_id": conv_id})
+        delete_url = reverse("conversations:delete", kwargs={**base, "conversation_id": conv_id})
+        self.assertEqual(
+            archive_url,
+            f"/conversations/acme/ws-1/kb-a/conversations/{conv_id}/archive/",
+        )
+        self.assertEqual(
+            delete_url,
+            f"/conversations/acme/ws-1/kb-a/conversations/{conv_id}/delete/",
+        )
+        self.assertEqual(resolve(archive_url).url_name, "archive")
+        self.assertEqual(resolve(delete_url).url_name, "delete")

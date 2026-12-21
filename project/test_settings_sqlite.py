@@ -49,3 +49,17 @@ ROOT_URLCONF = "project.test_urls_sqlite"
 # ---------------------------------------------------------------------------
 EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
 DEFAULT_FROM_EMAIL = "test@example.com"
+
+# ---------------------------------------------------------------------------
+# Disable HTTPS redirect in tests so test client HTTP requests are not
+# redirected to HTTPS (which caused 301 responses).
+# ---------------------------------------------------------------------------
+SECURE_SSL_REDIRECT = False
+SESSION_COOKIE_SECURE = False
+CSRF_COOKIE_SECURE = False
+
+# ---------------------------------------------------------------------------
+# Canonical application base URL for invitation email links.
+# Prevents arbitrary Host headers from affecting generated URLs.
+# ---------------------------------------------------------------------------
+APP_BASE_URL = "http://testserver"

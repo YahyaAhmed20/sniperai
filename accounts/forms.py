@@ -34,6 +34,12 @@ class RegistrationForm(forms.Form):
         required=True,
         widget=forms.EmailInput(attrs={"class": "form-control", "placeholder": "Enter your email"}),
     )
+    organization_name = forms.CharField(
+        label="Organization Name",
+        required=True,
+        max_length=255,
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "Enter your organization name"}),
+    )
     password1 = forms.CharField(
         label="Password",
         required=True,
@@ -52,6 +58,14 @@ class RegistrationForm(forms.Form):
             if User.objects.filter(email__iexact=email).exists():
                 raise ValidationError("A user with this email address already exists.")
         return email
+
+    def clean_organization_name(self):
+        org_name = self.cleaned_data.get("organization_name")
+        if org_name:
+            org_name = org_name.strip()
+            if not org_name:
+                raise ValidationError("Organization name cannot be empty.")
+        return org_name
 
     def clean_password2(self):
         password1 = self.cleaned_data.get("password1")

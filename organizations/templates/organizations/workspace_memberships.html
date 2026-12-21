@@ -1,0 +1,131 @@
+{% extends 'core/base.html' %}
+{% load i18n static %}
+
+{% block title %}{{ page_title }} - {{ workspace.name }} - AI Knowledge Assistant{% endblock %}
+
+{% block extra_head %}
+<style>
+    .role-badge { font-size: 0.75rem; }
+    .member-actions .btn { font-size: 0.75rem; padding: 0.2rem 0.5rem; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container py-4">
+    {% include 'organizations/_org_nav.html' with organization=organization can_manage=can_manage_org page=page_title %}
+
+    <div class="row">
+        <div class="col-lg-8 mx-auto">
+            <div class="card shadow-sm">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <h6 class="mb-0">{{ workspace.name }}</h6>
+                    <div>
+                        <a href="{% url 'organizations:org_detail' org_slug=organization.slug %}" class="btn btn-outline-secondary btn-sm me-2">
+                            {% translate 'Back to Organization' %}
+                        </a>
+                        <a href="{% url 'organizations:org_detail' org_slug=organization.slug %}" class="btn btn-primary btn-sm">
+                            {% translate 'Workspaces' %}
+                        </a>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <!-- Add Member Form -->
+                    {% if can_manage_ws %}
+                    <form method="post" action="{% url 'organizations:workspace_membership_add' org_slug=organization.slug workspace_slug=workspace.slug %}">
+                        {% csrf_token %}
+                        <h6 class="mb-3">{% translate 'Add Member' %}</h6>
+                        <div class="row g-2 mb-3">
+                            <div class="col-md-5">
+                                <input type="email" name="email" class="form-control" placeholder="{% translate 'Email address' %}" required>
+                            </div>
+                            <div class="col-md-3">
+                                <select name="role" class="form-select">
+                                    <option value="member">{% translate 'Member' %}</option>
+                                    <option value="viewer">{% translate 'Viewer' %}</option>
+                                    <option value="admin">{% translate 'Admin' %}</option>
+                                </select>
+                            </div>
+                            <div class="col-md-4 d-flex align-items-end">
+                                <button type="submit" class="btn btn-primary w-100">{% translate 'Add' %}</button>
+                            </div>
+                        </div>
+                    </form>
+                    <hr>
+                    {% endif %}
+
+                    {% if memberships %}
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle">
+                                <thead>
+                                    <tr>
+                                        <th>{% translate 'Email' %}</th>
+                                        <th>{% translate 'Role' %}</th>
+                                        <th>{% translate 'Status' %}</th>
+                                        <th>{% translate 'Joined' %}</th>
+                                        {% if can_manage_ws %}<th>{% translate 'Actions' %}</th>{% endif %}
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for m in memberships %}
+                                        <tr>
+                                            <td>{{ m.user.email }}</td>
+                                            <td>
+                                                <span class="badge bg-{% if m.role == 'admin' %}primary{% elif m.role == 'member' %}info{% else %}secondary{% endif %} role-badge">
+                                                    {{ m.role }}
+                                                </span>
+                                            </td>
+                                            <td>
+                                                {% if m.is_active %}
+                                                    <span class="badge bg-success">{% translate 'Active' %}</span>
+                                                {% else %}
+                                                    <span class="badge bg-danger">{% translate 'Inactive' %}</span>
+                                                {% endif %}
+                                            </td>
+                                            <td>{{ m.joined_at|date:"Y-m-d" }}</td>
+                                            {% if can_manage_ws %}
+                                                <td class="member-actions">
+                                                    {% if m.user != organization.owner %}
+                                                        {% if m.is_active %}
+                                                        <form method="post" action="{% url 'organizations:workspace_membership_deactivate' org_slug=organization.slug workspace_slug=workspace.slug user_id=m.user_id %}">
+                                                            {% csrf_token %}
+                                                            <button type="submit" class="btn btn-outline-danger btn-sm" title="{% translate 'Deactivate' %}">
+                                                                <i class="bi bi-pause"></i>
+                                                            </button>
+                                                        </form>
+                                                        {% else %}
+                                                        <form method="post" action="{% url 'organizations:workspace_membership_reactivate' org_slug=organization.slug workspace_slug=workspace.slug user_id=m.user_id %}">
+                                                            {% csrf_token %}
+                                                            <button type="submit" class="btn btn-outline-success btn-sm" title="{% translate 'Reactivate' %}">
+                                                                <i class="bi bi-play"></i>
+                                                            </button>
+                                                        </form>
+                                                        {% endif %}
+                                                        <form method="post" action="{% url 'organizations:workspace_membership_role' org_slug=organization.slug workspace_slug=workspace.slug user_id=m.user_id %}">
+                                                            {% csrf_token %}
+                                                            <select name="role" class="form-select form-select-sm d-inline w-auto" onchange="this.form.submit()">
+                                                                <option value="member" {% if m.role == 'member' %}selected{% endif %}>{% translate 'Member' %}</option>
+                                                                <option value="viewer" {% if m.role == 'viewer' %}selected{% endif %}>{% translate 'Viewer' %}</option>
+                                                                <option value="admin" {% if m.role == 'admin' %}selected{% endif %}>{% translate 'Admin' %}</option>
+                                                            </select>
+                                                        </form>
+                                                        {% else %}
+                                                        <span class="text-muted small">{% translate 'Owner' %}</span>
+                                                        {% endif %}
+                                                </td>
+                                            {% endif %}
+                                        </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    {% else %}
+                        <div class="text-center py-4">
+                            <p class="text-muted">{% translate 'No members.' %}</p>
+                        </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

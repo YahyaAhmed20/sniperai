@@ -34,6 +34,26 @@
             >
                 {% translate 'Upload Document' %}
             </a>
+            <a
+                href="{% url 'knowledge:update' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug %}"
+                class="btn btn-outline-primary"
+            >
+                {% translate 'Edit' %}
+            </a>
+            <a
+                href="{% url 'knowledge:delete' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug %}"
+                class="btn btn-outline-danger"
+            >
+                {% translate 'Delete' %}
+            </a>
+            {% endif %}
+            {% if can_read %}
+            <a
+                href="{% url 'conversations:chat' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug %}"
+                class="btn btn-outline-primary"
+            >
+                {% translate 'Chat' %}
+            </a>
             {% endif %}
             <a
                 href="{% url 'knowledge:list' org_slug=workspace.organization.slug workspace_slug=workspace.slug %}"
@@ -58,6 +78,7 @@
                                 <th>{% translate 'Status' %}</th>
                                 <th>{% translate 'Size' %}</th>
                                 <th>{% translate 'Uploaded' %}</th>
+                                <th>{% translate 'Actions' %}</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -66,7 +87,7 @@
                                 <td>
                                     {% if can_read %}
                                     <a
-                                        href="{% url 'knowledge:download' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug document_id=document.id %}"
+                                        href="{% url 'knowledge:document_detail' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug document_id=document.id %}"
                                         class="text-decoration-none"
                                     >
                                         {{ document.original_filename }}
@@ -84,6 +105,44 @@
                                 </td>
                                 <td>{{ document.file_size }} bytes</td>
                                 <td>{{ document.created_at|date:"Y-m-d H:i" }}</td>
+                                <td>
+                                    <div class="d-flex gap-1">
+                                        {% if can_read %}
+                                        <a
+                                            href="{% url 'knowledge:download' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug document_id=document.id %}"
+                                            class="btn btn-outline-primary btn-sm"
+                                            title="{% translate 'Download' %}"
+                                        >
+                                            <i class="bi bi-download"></i>
+                                        </a>
+                                        {% endif %}
+                                        {% if can_write and document.status == "failed" %}
+                                        <form
+                                            method="post"
+                                            action="{% url 'knowledge:document_retry' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug document_id=document.id %}"
+                                            class="d-inline"
+                                        >
+                                            {% csrf_token %}
+                                            <button
+                                                type="submit"
+                                                class="btn btn-warning btn-sm"
+                                                title="{% translate 'Retry Processing' %}"
+                                            >
+                                                <i class="bi bi-arrow-repeat"></i>
+                                            </button>
+                                        </form>
+                                        {% endif %}
+                                        {% if can_write %}
+                                        <a
+                                            href="{% url 'knowledge:document_delete' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug document_id=document.id %}"
+                                            class="btn btn-outline-danger btn-sm"
+                                            title="{% translate 'Delete' %}"
+                                        >
+                                            <i class="bi bi-trash"></i>
+                                        </a>
+                                        {% endif %}
+                                    </div>
+                                </td>
                             </tr>
                             {% endfor %}
                         </tbody>

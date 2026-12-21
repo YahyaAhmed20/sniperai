@@ -1,0 +1,27 @@
+{% load i18n %}
+<nav class="navbar navbar-expand-lg navbar-light bg-white border-bottom mb-4">
+    <div class="container">
+        <a class="navbar-brand" href="{% url 'organizations:org_detail' org_slug=organization.slug %}">
+            <strong>{{ organization.name }}</strong>
+        </a>
+        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#orgNavbar">
+            <span class="navbar-toggler-icon"></span>
+        </button>
+        <div class="collapse navbar-collapse" id="orgNavbar">
+            <ul class="navbar-nav me-auto mb-2 mb-lg-0">
+                <li class="nav-item {% if page == 'Organization Details' or page == 'Edit Organization' %}active{% endif %}">
+                    <a class="nav-link" href="{% url 'organizations:org_detail' org_slug=organization.slug %}">{% translate 'Overview' %}</a>
+                </li>
+                {% if can_manage %}
+                    <li class="nav-item {% if page == 'Manage Members' %}active{% endif %}">
+                        <a class="nav-link" href="{% url 'organizations:org_memberships' org_slug=organization.slug %}">{% translate 'Members' %}</a>
+                    </li>
+                {% endif %}
+            </ul>
+            <div class="d-flex">
+                <span class="navbar-text me-3 text-muted">{{ request.user.email }}</span>
+                <a href="{% url 'accounts:logout' %}" class="btn btn-outline-danger btn-sm">{% translate 'Logout' %}</a>
+            </div>
+        </div>
+    </div>
+</nav>

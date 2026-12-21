@@ -28,6 +28,11 @@ class EmailVerificationToken(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
     used_at = models.DateTimeField(null=True, blank=True, default=None)
+    organization_name = models.CharField(
+        max_length=255,
+        blank=False,
+        help_text="Organization name to create after email verification.",
+    )
 
     class Meta:
         ordering = ["-created_at"]

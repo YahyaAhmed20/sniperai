@@ -2,6 +2,7 @@ import hashlib
 import secrets
 from datetime import timedelta
 
+from django.core.exceptions import ValidationError
 from django.conf import settings
 from django.core.mail import send_mail
 from django.db import transaction
@@ -29,13 +30,20 @@ class EmailVerificationService:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
     @classmethod
-    def create_verification_token(cls, user: User) -> str:
+    def create_verification_token(cls, user: User, organization_name: str = "") -> str:
         """
         Create a new EmailVerificationToken for the given user.
 
         Any existing unused token for the user is replaced.
         Returns the raw (unhashed) token to be sent to the user.
+
+        organization_name is stored on the token record so it survives
+        across devices/browsers when the user opens the verification link.
         """
+        if not organization_name or not str(organization_name).strip():
+            raise ValidationError("Organization name is required.")
+        organization_name = str(organization_name).strip()
+
         raw_token = cls.generate_token()
         token_hash = cls.hash_token(raw_token)
         expires_at = timezone.now() + timedelta(hours=cls.EXPIRATION_HOURS)
@@ -46,6 +54,7 @@ class EmailVerificationService:
                 user=user,
                 token_hash=token_hash,
                 expires_at=expires_at,
+                organization_name=organization_name,
             )
 
         return raw_token
@@ -86,9 +95,11 @@ class EmailVerificationService:
         )
 
     @classmethod
-    def create_and_send_verification(cls, user: User, request) -> None:
+    def create_and_send_verification(
+        cls, user: User, request, organization_name: str = ""
+    ) -> None:
         """
         Convenience method to create a token and send the verification email.
         """
-        raw_token = cls.create_verification_token(user)
+        raw_token = cls.create_verification_token(user, organization_name)
         cls.send_verification_email(user, raw_token, request)

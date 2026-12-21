@@ -26,6 +26,31 @@ urlpatterns = [
         name="download",
     ),
     path(
+        "<slug:org_slug>/<slug:workspace_slug>/<slug:kb_slug>/documents/<int:document_id>/",
+        views.document_detail,
+        name="document_detail",
+    ),
+    path(
+        "<slug:org_slug>/<slug:workspace_slug>/<slug:kb_slug>/documents/<int:document_id>/delete/",
+        views.document_delete,
+        name="document_delete",
+    ),
+    path(
+        "<slug:org_slug>/<slug:workspace_slug>/<slug:kb_slug>/documents/<int:document_id>/retry/",
+        views.document_retry,
+        name="document_retry",
+    ),
+    path(
+        "<slug:org_slug>/<slug:workspace_slug>/<slug:kb_slug>/update/",
+        views.knowledge_base_update,
+        name="update",
+    ),
+    path(
+        "<slug:org_slug>/<slug:workspace_slug>/<slug:kb_slug>/delete/",
+        views.knowledge_base_delete,
+        name="delete",
+    ),
+    path(
         "<slug:org_slug>/<slug:workspace_slug>/<slug:kb_slug>/",
         views.knowledge_base_detail,
         name="detail",

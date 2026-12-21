@@ -4,6 +4,7 @@ from django.core.exceptions import ValidationError
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, render, redirect
 from django.urls import reverse
+from django.views.decorators.http import require_POST
 
 import logging
 
@@ -117,34 +118,19 @@ def document_upload(request, org_slug, workspace_slug, kb_slug):
                     uploaded_file=form.cleaned_data["file"],
                 )
 
-                # Process text extraction after the upload transaction is committed.
-                # File I/O happens outside any DB transaction inside process_document_text.
-                try:
-                    doc = services.process_document_text(document=doc)
-                    if doc.status == "completed":
-                        messages.success(
-                            request,
-                            f"Document '{doc.original_filename}' uploaded and processed successfully.",
-                        )
-                    else:
-                        messages.warning(
-                            request,
-                            f"Document '{doc.original_filename}' was uploaded, but text extraction failed: {doc.error_message}",
-                        )
-                except Exception as exc:
-                    # Unexpected processing failure (e.g., database error during
-                    # state persistence). Log for operators; show a safe message
-                    # to the user. The document may be left in "processing"
-                    # status and can be retried via process_document_text.
-                    logger.exception(
-                        "Unexpected error processing document %s: %s",
-                        doc.original_filename,
-                        exc,
-                    )
-                    messages.warning(
-                        request,
-                        f"Document '{doc.original_filename}' was uploaded, but text processing encountered an error.",
-                    )
+                # Enqueue background processing instead of blocking the request.
+                # The task handles extraction, chunking, embedding, and run
+                # activation asynchronously. Document status transitions
+                # (pending → processing → completed/failed) are managed by
+                # the task and service layer.
+                from .tasks import process_document_task
+
+                process_document_task.delay(doc.id)
+
+                messages.success(
+                    request,
+                    f"Document '{doc.original_filename}' uploaded and queued for processing.",
+                )
 
                 return redirect(
                     reverse(
@@ -215,6 +201,191 @@ def document_download(request, org_slug, workspace_slug, kb_slug, document_id):
 
 
 @login_required
+def document_detail(request, org_slug, workspace_slug, kb_slug, document_id):
+    """Show a Document's details and indexing status.
+
+    Resolves the workspace and KB through authorization checks, then resolves
+    the document through get_authorized_document() so a client-supplied
+    document ID is never trusted.
+    """
+    workspace = get_object_or_404(
+        workspace_content_queryset(request.user),
+        slug=workspace_slug,
+    )
+    if workspace.organization.slug != org_slug:
+        raise Http404()
+
+    knowledge_base = get_object_or_404(
+        KnowledgeBase.objects.filter(workspace=workspace, is_active=True),
+        slug=kb_slug,
+    )
+
+    document = services.get_authorized_document(
+        actor=request.user,
+        document_id=document_id,
+        purpose="content",
+    )
+
+    # Verify document belongs to the KB in the URL (prevents URL tampering)
+    if document.knowledge_base_id != knowledge_base.id:
+        raise Http404()
+
+    index_runs = document.index_runs.all()
+    can_write = can_write_workspace_content(request.user, workspace)
+    can_retry = can_write and document.status in ("failed", "pending")
+
+    return render(
+        request,
+        "knowledge/document_detail.html",
+        {
+            "workspace": workspace,
+            "knowledge_base": knowledge_base,
+            "document": document,
+            "index_runs": index_runs,
+            "can_write": can_write,
+            "can_retry": can_retry,
+            "can_read": can_access_workspace_content(request.user, workspace),
+        },
+    )
+
+
+@login_required
+def document_delete(request, org_slug, workspace_slug, kb_slug, document_id):
+    """Delete a Document and its stored file.
+
+    GET renders a confirmation page (read-only, does not mutate).
+    POST performs the deletion with CSRF protection.
+    """
+    workspace = get_object_or_404(
+        workspace_content_queryset(request.user),
+        slug=workspace_slug,
+    )
+    if workspace.organization.slug != org_slug:
+        raise Http404()
+
+    knowledge_base = get_object_or_404(
+        KnowledgeBase.objects.filter(workspace=workspace, is_active=True),
+        slug=kb_slug,
+    )
+
+    document = services.get_authorized_document(
+        actor=request.user,
+        document_id=document_id,
+        purpose="content",
+    )
+
+    # Verify document belongs to the KB in the URL (prevents URL tampering)
+    if document.knowledge_base_id != knowledge_base.id:
+        raise Http404()
+
+    if not can_write_workspace_content(request.user, workspace):
+        raise Http404()
+
+    if not workspace.is_active:
+        raise Http404()
+
+    if not workspace.organization.is_active:
+        raise Http404()
+
+    if request.method == "POST":
+        try:
+            doc_name = services.delete_document(
+                actor=request.user,
+                document_id=document_id,
+            )
+            messages.success(
+                request,
+                f"Document '{doc_name}' was deleted successfully.",
+            )
+        except ValidationError as exc:
+            messages.error(request, str(exc))
+        return redirect(
+            reverse(
+                "knowledge:detail",
+                kwargs={
+                    "org_slug": org_slug,
+                    "workspace_slug": workspace_slug,
+                    "kb_slug": kb_slug,
+                },
+            )
+        )
+
+    return render(
+        request,
+        "knowledge/document_delete.html",
+        {
+            "workspace": workspace,
+            "knowledge_base": knowledge_base,
+            "document": document,
+        },
+    )
+
+
+@require_POST
+@login_required
+def document_retry(request, org_slug, workspace_slug, kb_slug, document_id):
+    """Retry text extraction and indexing for a failed Document (POST only).
+
+    Delegates to services.retry_document_processing, which only retries
+    documents with status ``pending`` or ``failed``.
+    """
+    workspace = get_object_or_404(
+        workspace_content_queryset(request.user),
+        slug=workspace_slug,
+    )
+    if workspace.organization.slug != org_slug:
+        raise Http404()
+
+    knowledge_base = get_object_or_404(
+        KnowledgeBase.objects.filter(workspace=workspace, is_active=True),
+        slug=kb_slug,
+    )
+
+    document = services.get_authorized_document(
+        actor=request.user,
+        document_id=document_id,
+        purpose="content",
+    )
+
+    # Verify document belongs to the KB in the URL (prevents URL tampering)
+    if document.knowledge_base_id != knowledge_base.id:
+        raise Http404()
+
+    if not can_write_workspace_content(request.user, workspace):
+        raise Http404()
+
+    if not workspace.is_active:
+        raise Http404()
+
+    if not workspace.organization.is_active:
+        raise Http404()
+
+    try:
+        services.retry_document_processing(
+            actor=request.user,
+            document_id=document_id,
+        )
+        messages.success(
+            request,
+            f"Document '{document.original_filename}' processing retried.",
+        )
+    except ValidationError as exc:
+        messages.error(request, str(exc))
+
+    return redirect(
+        reverse(
+            "knowledge:document_detail",
+            kwargs={
+                "org_slug": org_slug,
+                "workspace_slug": workspace_slug,
+                "kb_slug": kb_slug,
+                "document_id": document_id,
+            },
+        )
+    )
+
+
+@login_required
 def knowledge_base_create(request, org_slug, workspace_slug):
     """Create a new KnowledgeBase in an authorized workspace.
 
@@ -272,5 +443,140 @@ def knowledge_base_create(request, org_slug, workspace_slug):
         {
             "workspace": workspace,
             "form": form,
+        },
+    )
+
+
+@login_required
+def knowledge_base_update(request, org_slug, workspace_slug, kb_slug):
+    """Update a KnowledgeBase's name, slug, and description.
+
+    GET shows the pre-populated edit form; POST applies the update.
+    """
+    workspace = get_object_or_404(
+        workspace_content_queryset(request.user),
+        slug=workspace_slug,
+    )
+    if workspace.organization.slug != org_slug:
+        raise Http404()
+
+    knowledge_base = get_object_or_404(
+        KnowledgeBase.objects.filter(workspace=workspace, is_active=True),
+        slug=kb_slug,
+    )
+
+    if not can_write_workspace_content(request.user, workspace):
+        raise Http404()
+
+    if not workspace.is_active:
+        raise Http404()
+
+    if not workspace.organization.is_active:
+        raise Http404()
+
+    if request.method == "POST":
+        form = KnowledgeBaseForm(request.POST, workspace=workspace)
+        if form.is_valid():
+            try:
+                kb = services.update_knowledge_base(
+                    actor=request.user,
+                    workspace=workspace,
+                    kb_slug=kb_slug,
+                    data=form.cleaned_data,
+                )
+                messages.success(
+                    request,
+                    f"Knowledge Base '{kb.name}' was updated successfully.",
+                )
+                return redirect(
+                    reverse(
+                        "knowledge:detail",
+                        kwargs={
+                            "org_slug": org_slug,
+                            "workspace_slug": workspace_slug,
+                            "kb_slug": kb.slug,
+                        },
+                    )
+                )
+            except ValidationError as exc:
+                messages.error(request, str(exc))
+    else:
+        form = KnowledgeBaseForm(
+            workspace=workspace,
+            initial={
+                "name": knowledge_base.name,
+                "slug": knowledge_base.slug,
+                "description": knowledge_base.description,
+            },
+        )
+
+    return render(
+        request,
+        "knowledge/knowledge_base_update.html",
+        {
+            "workspace": workspace,
+            "knowledge_base": knowledge_base,
+            "form": form,
+        },
+    )
+
+
+@login_required
+def knowledge_base_delete(request, org_slug, workspace_slug, kb_slug):
+    """Delete a KnowledgeBase and its documents.
+
+    GET renders a confirmation page (read-only, does not mutate).
+    POST performs the deletion with CSRF protection.
+    """
+    workspace = get_object_or_404(
+        workspace_content_queryset(request.user),
+        slug=workspace_slug,
+    )
+    if workspace.organization.slug != org_slug:
+        raise Http404()
+
+    knowledge_base = get_object_or_404(
+        KnowledgeBase.objects.filter(workspace=workspace, is_active=True),
+        slug=kb_slug,
+    )
+
+    if not can_write_workspace_content(request.user, workspace):
+        raise Http404()
+
+    if not workspace.is_active:
+        raise Http404()
+
+    if not workspace.organization.is_active:
+        raise Http404()
+
+    if request.method == "POST":
+        try:
+            kb_name = services.delete_knowledge_base(
+                actor=request.user,
+                workspace=workspace,
+                kb_slug=kb_slug,
+            )
+            messages.success(
+                request,
+                f"Knowledge Base '{kb_name}' was deleted successfully.",
+            )
+        except ValidationError as exc:
+            messages.error(request, str(exc))
+        return redirect(
+            reverse(
+                "knowledge:list",
+                kwargs={
+                    "org_slug": org_slug,
+                    "workspace_slug": workspace_slug,
+                },
+            )
+        )
+
+    return render(
+        request,
+        "knowledge/knowledge_base_delete.html",
+        {
+            "workspace": workspace,
+            "knowledge_base": knowledge_base,
         },
     )

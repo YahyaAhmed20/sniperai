@@ -22,7 +22,7 @@ from unittest.mock import MagicMock, patch
 
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
 from django.core.exceptions import ValidationError, PermissionDenied
 from django.db import IntegrityError, transaction
 
@@ -5546,3 +5546,564 @@ class TestOpenAILLMProviderConfig(TestCase):
                         system_prompt="system",
                         user_prompt="user",
                     )
+
+
+# ----------------------------------------------------------------------
+# 14. Celery Background Document Processing Tests
+# ----------------------------------------------------------------------
+
+
+class TestProcessDocumentTask(TestCase):
+    """Tests for the process_document_task Celery task.
+
+    These tests mock the service-layer functions and the Document manager so
+    they do not require a database or pgvector. They verify the task
+    orchestrates extraction, chunking, embedding, and activation correctly,
+    handles failures safely, respects status transitions, and is idempotent
+    across retries.
+
+    NOTE: Cannot run on SQLite because knowledge app models require pgvector
+    (HnswIndex). Run against PostgreSQL to execute.
+    """
+
+    def setUp(self):
+        from unittest.mock import MagicMock
+
+        # Mock document returned by the tenant-isolated lookup.
+        self.document = MagicMock(spec=Document)
+        self.document.id = 1
+        self.document.status = "pending"
+        self.document.error_message = ""
+        self.document.knowledge_base = MagicMock()
+        self.document.knowledge_base.workspace = MagicMock()
+
+        # Mock index run returned by chunking or by the idempotency check.
+        self.run = MagicMock(spec=DocumentIndexRun)
+        self.run.id = 10
+        self.run.chunks.all.return_value.order_by.return_value = []
+
+    def _patch_all(self):
+        """Start all patches needed by the task. Returns a dict of mocks.
+
+        The ``retry`` mock is started here so it is active before any
+        ``run()`` execution in every test that reaches a failure path.
+        """
+        from knowledge.tasks import process_document_task
+
+        patches = {
+            "document_manager": patch("knowledge.tasks.Document.objects"),
+            "process_document_text": patch(
+                "knowledge.tasks.services.process_document_text"
+            ),
+            "chunk_document_text": patch(
+                "knowledge.tasks.services.chunk_document_text"
+            ),
+            "index_run_manager": patch("knowledge.tasks.DocumentIndexRun.objects"),
+            "chunk_vector_manager": patch(
+                "knowledge.tasks.DocumentChunkVector.objects"
+            ),
+            "persist_chunk_vectors": patch(
+                "knowledge.tasks.services.persist_chunk_vectors"
+            ),
+            "activate_index_run": patch(
+                "knowledge.tasks.services.activate_index_run"
+            ),
+            "retry": patch.object(process_document_task, "retry"),
+        }
+        for p in patches.values():
+            p.start()
+        return patches
+
+    def _stop_all(self, patches):
+        for p in patches.values():
+            p.stop()
+
+    def _configure_happy_path(self, patches):
+        """Configure all mocks for a successful end-to-end run."""
+        # Document lookup returns the mock document.
+        patches["document_manager"].select_related.return_value.get.return_value = (
+            self.document
+        )
+
+        # Extraction succeeds.
+        result_doc = MagicMock(spec=Document)
+        result_doc.id = 1
+        result_doc.status = "completed"
+        result_doc.error_message = ""
+        patches["process_document_text"].return_value = result_doc
+
+        # No existing completed run → chunking will be called.
+        mock_qs = MagicMock()
+        mock_qs.prefetch_related.return_value.first.return_value = None
+        patches["index_run_manager"].filter.return_value = mock_qs
+
+        # Chunking succeeds; the run has chunks so embedding/activation run.
+        patches["chunk_document_text"].return_value = self.run
+        self.run.chunks.all.return_value.order_by.return_value = [MagicMock()]
+
+        # No existing vectors → embedding will be called.
+        patches["chunk_vector_manager"].filter.return_value.exists.return_value = False
+
+        # Embedding + activation succeed.
+        patches["persist_chunk_vectors"].return_value = 3
+        patches["activate_index_run"].return_value = None
+
+    # ------------------------------------------------------------------
+    # Happy path
+    # ------------------------------------------------------------------
+
+    def test_task_happy_path_all_steps_succeed(self):
+        """All pipeline steps succeed → status completed."""
+        patches = self._patch_all()
+        try:
+            self._configure_happy_path(patches)
+            from knowledge.tasks import process_document_task
+
+            result = process_document_task.run(document_id=1)
+            self.assertEqual(result["status"], "completed")
+            patches["process_document_text"].assert_called_once()
+            patches["chunk_document_text"].assert_called_once()
+            patches["persist_chunk_vectors"].assert_called_once()
+            patches["activate_index_run"].assert_called_once()
+        finally:
+            self._stop_all(patches)
+
+    # ------------------------------------------------------------------
+    # Failure at each stage
+    # ------------------------------------------------------------------
+
+    def test_task_document_not_found(self):
+        """Non-existent/inactive tenant document returns not_found status."""
+        patches = self._patch_all()
+        try:
+            patches["document_manager"].select_related.return_value.get.side_effect = (
+                Document.DoesNotExist()
+            )
+            from knowledge.tasks import process_document_task
+
+            result = process_document_task.run(document_id=1)
+            self.assertEqual(result["status"], "not_found")
+            # Tenant-isolated lookup filters on active KB, workspace, org.
+            patches["document_manager"].select_related.return_value.get.assert_called_with(
+                id=1,
+                knowledge_base__is_active=True,
+                knowledge_base__workspace__is_active=True,
+                knowledge_base__workspace__organization__is_active=True,
+            )
+        finally:
+            self._stop_all(patches)
+
+    def test_task_extraction_failure_marks_failed(self):
+        """Extraction failure → status failed, no further steps."""
+        patches = self._patch_all()
+        try:
+            patches["document_manager"].select_related.return_value.get.return_value = (
+                self.document
+            )
+            patches["process_document_text"].side_effect = Exception("extraction boom")
+            from knowledge.tasks import process_document_task
+
+            result = process_document_task.run(document_id=1)
+            self.assertEqual(result["status"], "failed")
+            patches["chunk_document_text"].assert_not_called()
+            patches["persist_chunk_vectors"].assert_not_called()
+            patches["activate_index_run"].assert_not_called()
+        finally:
+            self._stop_all(patches)
+
+    def test_task_chunking_failure_marks_failed(self):
+        """Chunking failure → status failed, no embedding/activation."""
+        patches = self._patch_all()
+        try:
+            self._configure_happy_path(patches)
+            patches["chunk_document_text"].side_effect = Exception("chunking boom")
+            from knowledge.tasks import process_document_task
+
+            result = process_document_task.run(document_id=1)
+            self.assertEqual(result["status"], "failed")
+            patches["persist_chunk_vectors"].assert_not_called()
+            patches["activate_index_run"].assert_not_called()
+        finally:
+            self._stop_all(patches)
+
+    def test_task_embedding_failure_marks_failed(self):
+        """Embedding/vector persistence failure → status failed, no activation."""
+        patches = self._patch_all()
+        try:
+            self._configure_happy_path(patches)
+            patches["persist_chunk_vectors"].side_effect = Exception("embedding boom")
+            from knowledge.tasks import process_document_task
+
+            result = process_document_task.run(document_id=1)
+            self.assertEqual(result["status"], "failed")
+            patches["activate_index_run"].assert_not_called()
+        finally:
+            self._stop_all(patches)
+
+    def test_task_activation_failure_still_completed(self):
+        """Run activation failure → status completed with warning, not failed."""
+        patches = self._patch_all()
+        try:
+            self._configure_happy_path(patches)
+            patches["activate_index_run"].side_effect = Exception("activation boom")
+            from knowledge.tasks import process_document_task
+
+            result = process_document_task.run(document_id=1)
+            self.assertEqual(result["status"], "completed")
+            self.assertIn("warning", result)
+        finally:
+            self._stop_all(patches)
+
+    # ------------------------------------------------------------------
+    # Idempotency across retries
+    # ------------------------------------------------------------------
+
+    def test_task_idempotent_chunking_skips_when_run_exists(self):
+        """If a completed run with chunks already exists, chunking is skipped."""
+        patches = self._patch_all()
+        try:
+            self._configure_happy_path(patches)
+            # Simulate an existing completed run with chunks.
+            existing_run = MagicMock(spec=DocumentIndexRun)
+            existing_run.chunks.exists.return_value = True
+            existing_run.chunks.all.return_value.order_by.return_value = [
+                MagicMock()
+            ]
+            mock_qs = MagicMock()
+            mock_qs.prefetch_related.return_value.first.return_value = existing_run
+            patches["index_run_manager"].filter.return_value = mock_qs
+            from knowledge.tasks import process_document_task
+
+            result = process_document_task.run(document_id=1)
+            self.assertEqual(result["status"], "completed")
+            patches["chunk_document_text"].assert_not_called()
+            # Embedding still proceeds using the existing run.
+            patches["persist_chunk_vectors"].assert_called_once()
+        finally:
+            self._stop_all(patches)
+
+    def test_task_idempotent_embedding_skips_when_vectors_exist(self):
+        """If vectors already exist for the run, embedding is skipped."""
+        patches = self._patch_all()
+        try:
+            self._configure_happy_path(patches)
+            # Chunks exist, but vectors are already persisted.
+            patches["chunk_vector_manager"].filter.return_value.exists.return_value = True
+            from knowledge.tasks import process_document_task
+
+            result = process_document_task.run(document_id=1)
+            self.assertEqual(result["status"], "completed")
+            patches["persist_chunk_vectors"].assert_not_called()
+            patches["activate_index_run"].assert_called_once()
+        finally:
+            self._stop_all(patches)
+
+    # ------------------------------------------------------------------
+    # Retry behavior (transient failures retry, permanent failures stop)
+    # ------------------------------------------------------------------
+
+    def test_task_retries_on_transient_chunking_failure(self):
+        """Transient chunking failure retries up to max_retries=3 then stops."""
+        from celery.exceptions import MaxRetriesExceededError
+
+        patches = self._patch_all()
+        try:
+            self._configure_happy_path(patches)
+            # No existing run → chunking is attempted on every run().
+            patches["chunk_document_text"].side_effect = Exception(
+                "transient chunking boom"
+            )
+
+            from knowledge.tasks import process_document_task
+
+            call_count = [0]
+
+            def fake_retry(*args, **kwargs):
+                call_count[0] += 1
+                if call_count[0] >= 3:
+                    raise MaxRetriesExceededError()
+
+            # Activate the retry mock BEFORE any run() execution: no task
+            # code runs before the mock is in place.
+            patches["retry"].side_effect = fake_retry
+
+            # Run 1: retry #1 (count 1 < 3) returns normally → task returns "failed".
+            result = process_document_task.run(document_id=1)
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(call_count[0], 1)
+
+            # Run 2: retry #2 (count 2 < 3) → task returns "failed".
+            result = process_document_task.run(document_id=1)
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(call_count[0], 2)
+
+            # Run 3: retry #3 (count 3 >= 3) raises MaxRetriesExceededError →
+            # caught by the task → max retries reached → returns "failed".
+            result = process_document_task.run(document_id=1)
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(call_count[0], 3)
+
+            self.assertEqual(call_count[0], 3)
+            # Chunking attempted on each run; downstream steps never ran.
+            self.assertEqual(patches["chunk_document_text"].call_count, 3)
+            patches["persist_chunk_vectors"].assert_not_called()
+            patches["activate_index_run"].assert_not_called()
+        finally:
+            self._stop_all(patches)
+
+
+class TestDocumentUploadEnqueuesTask(TestCase):
+    """Tests that document_upload enqueues the Celery task instead of
+    processing synchronously.
+
+    NOTE: Cannot run on SQLite because knowledge app models require pgvector.
+    Run against PostgreSQL to execute.
+    """
+
+    def setUp(self):
+        self.owner = self.create_user("owner@example.com")
+        self.org = self.create_org(self.owner)
+        self.workspace = self.create_workspace(self.org, self.owner)
+        self.create_ws_membership(self.workspace, self.owner, role="admin")
+        self.kb = self.create_kb(self.workspace, self.owner)
+        self.client = Client()
+        self.client.login(email=self.owner.email, password="password123")
+
+    @patch("knowledge.tasks.process_document_task.delay")
+    def test_upload_enqueues_task(self, mock_delay):
+        """Uploading a document enqueues process_document_task.delay(doc.id)."""
+        uploaded_file = self.create_uploaded_file(
+            name="test.txt", content=b"hello world", content_type="text/plain"
+        )
+        resp = self.client.post(
+            f"/knowledge/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/upload/",
+            {"file": uploaded_file},
+        )
+        self.assertEqual(resp.status_code, 302)  # redirect to detail
+        mock_delay.assert_called_once()
+        call_args = mock_delay.call_args[0][0]
+        self.assertIsInstance(call_args, int)
+
+    @patch("knowledge.tasks.process_document_task.delay")
+    def test_upload_shows_queued_message(self, mock_delay):
+        """Upload success message indicates processing is queued, not complete."""
+        uploaded_file = self.create_uploaded_file(
+            name="test.txt", content=b"hello world", content_type="text/plain"
+        )
+        resp = self.client.post(
+            f"/knowledge/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/upload/",
+            {"file": uploaded_file},
+            follow=True,
+        )
+        self.assertContains(resp, "queued for processing")
+
+
+# ----------------------------------------------------------------------
+# Cloudinary storage tests
+# ----------------------------------------------------------------------
+class TestCloudinaryStorageSelection(KnowledgeServiceTestCase):
+    """Verify the correct storage backend is selected based on config."""
+
+    def test_file_system_storage_default_when_cloudinary_not_configured(self):
+        """Without CLOUDINARY_URL, DEFAULT_FILE_STORAGE is FileSystemStorage."""
+        from django.conf import settings
+        self.assertEqual(
+            settings.DEFAULT_FILE_STORAGE,
+            "django.core.files.storage.FileSystemStorage",
+        )
+
+    @override_settings(
+        CLOUDINARY_URL="cloudinary://key:secret@testcloud",
+        DEFAULT_FILE_STORAGE="knowledge.storage.CloudinaryRawStorage",
+    )
+    def test_cloudinary_storage_used_when_configured(self):
+        """With CLOUDINARY_URL, CloudinaryRawStorage is importable and used."""
+        from knowledge.storage import CloudinaryRawStorage
+        from cloudinary_storage.storage import RawMediaCloudinaryStorage
+        self.assertTrue(issubclass(CloudinaryRawStorage, RawMediaCloudinaryStorage))
+
+
+class TestCloudinaryUploadDelete(KnowledgeServiceTestCase):
+    """Test Cloudinary upload and deletion with mocked cloudinary API."""
+
+    def setUp(self):
+        super().setUp()
+        self.owner = self.create_user("owner@example.com")
+        self.org = self.create_org(self.owner)
+        self.workspace = self.create_workspace(self.org, self.owner)
+        self.create_ws_membership(self.workspace, self.owner, role="admin")
+        self.kb = self.create_kb(self.workspace, self.owner)
+
+    def _make_uploaded_file(self, name="test.pdf", content=b"%PDF-1.4 test"):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        return SimpleUploadedFile(name, content, content_type="application/pdf")
+
+    @override_settings(
+        CLOUDINARY_URL="cloudinary://key:secret@testcloud",
+        DEFAULT_FILE_STORAGE="knowledge.storage.CloudinaryRawStorage",
+    )
+    @patch("cloudinary.uploader.upload")
+    @patch("cloudinary.uploader.destroy")
+    def test_upload_stores_on_cloudinary_as_raw(self, mock_destroy, mock_upload):
+        """Document upload calls cloudinary.uploader.upload with resource_type=raw."""
+        mock_upload.return_value = {
+            "public_id": "knowledge_base_docs/1/1/1/abc123.pdf",
+            "secure_url": "https://res.cloudinary.com/testcloud/raw/upload/v1/abc123.pdf",
+            "resource_type": "raw",
+            "bytes": 100,
+        }
+
+        uploaded = self._make_uploaded_file()
+        doc = services.upload_document(
+            actor=self.owner,
+            knowledge_base=self.kb,
+            uploaded_file=uploaded,
+        )
+
+        mock_upload.assert_called_once()
+        call_kwargs = mock_upload.call_args[1]
+        self.assertEqual(call_kwargs.get("resource_type"), "raw")
+        self.assertEqual(doc.status, "pending")
+        self.assertEqual(doc.original_filename, uploaded.name)
+
+    @override_settings(
+        CLOUDINARY_URL="cloudinary://key:secret@testcloud",
+        DEFAULT_FILE_STORAGE="knowledge.storage.CloudinaryRawStorage",
+    )
+    @patch("cloudinary.uploader.upload")
+    @patch("cloudinary.uploader.destroy")
+    def test_delete_removes_from_cloudinary(self, mock_destroy, mock_upload):
+        """Document deletion calls cloudinary.uploader.destroy."""
+        mock_upload.return_value = {
+            "public_id": "knowledge_base_docs/1/1/1/abc123.pdf",
+            "secure_url": "https://res.cloudinary.com/testcloud/raw/upload/v1/abc123.pdf",
+            "resource_type": "raw",
+        }
+        mock_destroy.return_value = {
+            "deleted": {"resources": ["knowledge_base_docs/1/1/1/abc123.pdf"]}
+        }
+
+        uploaded = self._make_uploaded_file()
+        doc = services.upload_document(
+            actor=self.owner,
+            knowledge_base=self.kb,
+            uploaded_file=uploaded,
+        )
+
+        doc_name = services.delete_document(actor=self.owner, document_id=doc.id)
+
+        mock_destroy.assert_called_once()
+        self.assertEqual(doc_name, uploaded.name)
+
+    @override_settings(
+        CLOUDINARY_URL="cloudinary://key:secret@testcloud",
+        DEFAULT_FILE_STORAGE="knowledge.storage.CloudinaryRawStorage",
+    )
+    @patch("cloudinary.uploader.upload")
+    def test_download_streams_file_content(self, mock_upload):
+        """Authorized download streams file content through Django."""
+        mock_upload.return_value = {
+            "public_id": "knowledge_base_docs/1/1/1/abc123.pdf",
+            "secure_url": "https://res.cloudinary.com/testcloud/raw/upload/v1/abc123.pdf",
+            "resource_type": "raw",
+        }
+
+        uploaded = self._make_uploaded_file(
+            name="report.pdf", content=b"%PDF-1.4 report"
+        )
+        doc = services.upload_document(
+            actor=self.owner,
+            knowledge_base=self.kb,
+            uploaded_file=uploaded,
+        )
+
+        # Mock CloudinaryStorage.open() to return the file content as a stream
+        from django.core.files.storage import storages
+        storage = storages["default"]
+        original_open = storage.open
+
+        def fake_open(name, mode="rb"):
+            import io
+
+            return io.BytesIO(b"%PDF-1.4 report")
+
+        storage.open = fake_open
+        try:
+            self.client.login(email=self.owner.email, password="password123")
+            response = self.client.get(
+                f"/knowledge/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/download/{doc.id}/"
+            )
+            self.assertEqual(response.status_code, 200)
+            content = b"".join(response.streaming_content)
+            self.assertEqual(content, b"%PDF-1.4 report")
+            self.assertIn('filename="report.pdf"', response["Content-Disposition"])
+        finally:
+            storage.open = original_open
+
+    @override_settings(
+        CLOUDINARY_URL="cloudinary://key:secret@testcloud",
+        DEFAULT_FILE_STORAGE="knowledge.storage.CloudinaryRawStorage",
+    )
+    @patch("cloudinary.uploader.upload")
+    def test_unauthorized_download_denied(self, mock_upload):
+        """User without workspace membership cannot download."""
+        mock_upload.return_value = {
+            "public_id": "knowledge_base_docs/1/1/1/abc123.pdf",
+            "secure_url": "https://res.cloudinary.com/testcloud/raw/upload/v1/abc123.pdf",
+            "resource_type": "raw",
+        }
+
+        uploaded = self._make_uploaded_file()
+        doc = services.upload_document(
+            actor=self.owner,
+            knowledge_base=self.kb,
+            uploaded_file=uploaded,
+        )
+
+        no_ws_user = self.create_user("nows@example.com")
+        self.create_org_membership(self.org, no_ws_user, role="member")
+        self.client.login(email=no_ws_user.email, password="password123")
+
+        response = self.client.get(
+            f"/knowledge/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/download/{doc.id}/"
+        )
+        self.assertEqual(response.status_code, 404)
+
+
+class TestCloudinaryLocalFallback(KnowledgeServiceTestCase):
+    """Verify local storage fallback works when Cloudinary is not configured."""
+
+    def test_file_system_storage_used_without_cloudinary_url(self):
+        """Without CLOUDINARY_URL, FileSystemStorage handles file uploads."""
+        from django.conf import settings
+        from django.core.files.storage import FileSystemStorage
+
+        self.assertEqual(
+            settings.DEFAULT_FILE_STORAGE,
+            "django.core.files.storage.FileSystemStorage",
+        )
+
+        # Upload should work with local storage
+        owner = self.create_user("owner@example.com")
+        org = self.create_org(owner)
+        workspace = self.create_workspace(org, owner)
+        self.create_ws_membership(workspace, owner, role="admin")
+        kb = self.create_kb(workspace, owner)
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from knowledge import services
+
+        uploaded = SimpleUploadedFile(
+            "fallback.txt", b"local storage content", content_type="text/plain"
+        )
+        doc = services.upload_document(
+            actor=owner,
+            knowledge_base=kb,
+            uploaded_file=uploaded,
+        )
+
+        self.assertEqual(doc.status, "pending")
+        self.assertTrue(doc.file.storage.exists(doc.file.name))
+
+        # Cleanup
+        doc.file.storage.delete(doc.file.name)

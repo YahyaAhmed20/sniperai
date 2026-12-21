@@ -1,4 +1,5 @@
 import logging
+from django.core.exceptions import ValidationError
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.views import PasswordResetConfirmView
@@ -14,6 +15,8 @@ from .forms import RegistrationForm
 from .models import EmailVerificationToken, User
 from .services import EmailVerificationService
 
+from organizations.services import create_organization_with_default_workspace
+
 
 def register(request):
     """Handle user registration with email verification."""
@@ -26,7 +29,13 @@ def register(request):
             try:
                 user = form.save(commit=True)
                 # form.save() creates user with is_active=False, is_verified=False
-                EmailVerificationService.create_and_send_verification(user, request)
+                # Store organization name on the verification token record so it
+                # survives across devices/browsers when the user opens the link.
+                EmailVerificationService.create_and_send_verification(
+                    user,
+                    request,
+                    organization_name=form.cleaned_data['organization_name'],
+                )
                 messages.success(
                     request,
                     'Registration successful. Please check your email to verify your account.'
@@ -52,7 +61,13 @@ def verify_email_sent(request):
 
 
 def verify_email(request, token):
-    """Verify email address using the verification token."""
+    """Verify email address using the verification token.
+
+    On success, activates the user account and atomically creates an
+    Organization and default Workspace for the user. If the Organization
+    or Workspace creation fails, the account activation is rolled back
+    so the account remains inactive and unverified.
+    """
     token_hash = EmailVerificationService.hash_token(token)
 
     with transaction.atomic():
@@ -89,6 +104,24 @@ def verify_email(request, token):
         user.save(update_fields=['is_verified', 'is_active'])
         token_record.used_at = timezone.now()
         token_record.save(update_fields=['used_at'])
+
+        # Create Organization and default Workspace atomically.
+        # The organization name is stored on the token record (set during
+        # registration), so it is available regardless of which device or
+        # browser the user opens the verification link from.
+        # If this fails, the entire transaction (including user activation)
+        # is rolled back.
+        try:
+            org_name = token_record.organization_name
+            if not org_name:
+                raise ValidationError("Organization name is missing on verification token.")
+            org, ws, created = create_organization_with_default_workspace(
+                user=user,
+                name=org_name,
+            )
+        except (ValidationError, Exception):
+            # Roll back the activation — user remains inactive/unverified.
+            raise
 
     messages.success(
         request,

@@ -1,0 +1,19 @@
+{% load i18n %}
+{% autoescape off %}
+Subject: {% translate 'Invitation to join workspace' %}
+
+{% translate 'Hello' %}, {{ user.email }}
+
+{% translate 'You have been invited to join the workspace' %} {{ workspace.name }} {% translate 'in the organization' %} {{ workspace.organization.name }} {% translate 'as a' %} {{ role|title }}.
+
+{% translate 'To accept this invitation, please click the link below:' %}
+
+{{ invite_url }}
+
+{% translate 'This link will expire in 24 hours.' %}
+
+{% translate 'If you did not expect this invitation, please ignore this email.' %}
+
+{% translate 'Thank you,' %}
+{% translate 'AI Knowledge Assistant Team' %}
+{% endautoescape %}

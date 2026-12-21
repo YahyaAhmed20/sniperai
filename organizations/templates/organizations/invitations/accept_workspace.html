@@ -1,0 +1,47 @@
+{% extends "core/base.html" %}
+{% load i18n %}
+
+{% block title %}{% translate 'Accept Invitation' %} - {{ workspace.name }}{% endblock %}
+
+{% block content %}
+<div class="container py-4">
+    <div class="row justify-content-center">
+        <div class="col-md-6">
+            <div class="card shadow-sm">
+                <div class="card-header bg-primary">
+                    <h5 class="mb-0 text-white">
+                        {% translate 'Invitation to join workspace' %}
+                    </h5>
+                </div>
+                <div class="card-body">
+                    <h6>{{ workspace.name }}</h6>
+                    <p class="text-muted">
+                        {% translate 'Organization' %}: <strong>{{ organization.name }}</strong><br>
+                        {% translate 'Role' %}: <strong>{{ role|title }}</strong><br>
+                        {% translate 'Invited by' %}: <strong>{{ invitation.invited_by.email }}</strong><br>
+                        {% translate 'Expires' %}: <strong>{{ invitation.expires_at }}</strong>
+                    </p>
+
+                    <hr>
+
+                    <form method="post" action="{% url 'organizations:accept_workspace_invitation' token=token %}">
+                        {% csrf_token %}
+                        <p>
+                            {% translate 'You are about to accept an invitation to join the workspace' %}
+                            <strong>{{ workspace.name }}</strong> {% translate 'in the organization' %}
+                            <strong>{{ organization.name }}</strong> {% translate 'as a' %}
+                            <strong>{{ role|title }}</strong>.
+                        </p>
+                        <button type="submit" class="btn btn-primary">
+                            {% translate 'Accept Invitation' %}
+                        </button>
+                        <a href="{% url 'core:dashboard' %}" class="btn btn-outline-secondary ms-2">
+                            {% translate 'Cancel' %}
+                        </a>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

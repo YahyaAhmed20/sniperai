@@ -1,0 +1,123 @@
+{% extends 'core/base.html' %}
+{% load i18n static %}
+
+{% block title %}{{ page_title }} - {{ organization.name }} - AI Knowledge Assistant{% endblock %}
+
+{% block extra_head %}
+<style>
+    .role-badge { font-size: 0.75rem; }
+    .invite-actions .btn { font-size: 0.75rem; padding: 0.2rem 0.5rem; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container py-4">
+    {% include 'organizations/_org_nav.html' with organization=organization can_manage=can_manage_org page=page_title %}
+
+    <div class="row">
+        <div class="col-lg-8 mx-auto">
+            <div class="card shadow-sm">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <h6 class="mb-0">{{ page_title }}</h6>
+                    <a href="{% url 'organizations:org_detail' org_slug=organization.slug %}" class="btn btn-outline-secondary btn-sm">
+                        {% translate 'Back to Overview' %}
+                    </a>
+                </div>
+                <div class="card-body">
+                    <!-- Send Invitation Form -->
+                    {% if can_manage_org %}
+                    <form method="post" action="{% url 'organizations:org_invite_send' org_slug=organization.slug %}">
+                        {% csrf_token %}
+                        <h6 class="mb-3">{% translate 'Send Invitation' %}</h6>
+                        <div class="row g-2 mb-3">
+                            <div class="col-md-5">
+                                <input type="email" name="email" class="form-control" placeholder="{% translate 'Email address' %}" required>
+                            </div>
+                            <div class="col-md-3">
+                                <select name="role" class="form-select">
+                                    {% for value, label in org_roles %}
+                                        <option value="{{ value }}">{{ label }}</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
+                            <div class="col-md-4 d-flex align-items-end">
+                                <button type="submit" class="btn btn-primary w-100">{% translate 'Send' %}</button>
+                            </div>
+                        </div>
+                    </form>
+                    <hr>
+                    {% endif %}
+
+                    {% if invitations %}
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle">
+                                <thead>
+                                    <tr>
+                                        <th>{% translate 'Email' %}</th>
+                                        <th>{% translate 'Role' %}</th>
+                                        <th>{% translate 'Status' %}</th>
+                                        <th>{% translate 'Created' %}</th>
+                                        <th>{% translate 'Expires' %}</th>
+                                        <th>{% translate 'Invited By' %}</th>
+                                        {% if can_manage_org %}<th>{% translate 'Actions' %}</th>{% endif %}
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for invitation in invitations %}
+                                        <tr>
+                                            <td>{{ invitation.email }}</td>
+                                            <td>
+                                                <span class="badge bg-{% if invitation.role == 'admin' %}primary{% elif invitation.role == 'member' %}info{% else %}secondary{% endif %} role-badge">
+                                                    {{ invitation.role }}
+                                                </span>
+                                            </td>
+                                            <td>
+                                                {% if invitation.is_revoked %}
+                                                    <span class="badge bg-danger">{% translate 'Revoked' %}</span>
+                                                {% elif invitation.used_at %}
+                                                    <span class="badge bg-success">{% translate 'Used' %}</span>
+                                                {% elif invitation.is_expired %}
+                                                    <span class="badge bg-warning text-dark">{% translate 'Expired' %}</span>
+                                                {% else %}
+                                                    <span class="badge bg-info text-dark">{% translate 'Pending' %}</span>
+                                                {% endif %}
+                                            </td>
+                                            <td>{{ invitation.created_at|date:"Y-m-d H:i" }}</td>
+                                            <td>{{ invitation.expires_at|date:"Y-m-d H:i" }}</td>
+                                            <td>{{ invitation.invited_by.email }}</td>
+                                            {% if can_manage_org %}
+                                                <td class="invite-actions">
+                                                    {% if not invitation.is_revoked and invitation.used_at is None and not invitation.is_expired %}
+                                                        <form method="post" action="{% url 'organizations:org_invite_resend' org_slug=organization.slug invitation_id=invitation.id %}">
+                                                            {% csrf_token %}
+                                                            <button type="submit" class="btn btn-outline-warning btn-sm" title="{% translate 'Resend' %}">
+                                                                <i class="bi bi-arrow-repeat"></i>
+                                                            </button>
+                                                        </form>
+                                                        <form method="post" action="{% url 'organizations:org_invite_revoke' org_slug=organization.slug invitation_id=invitation.id %}">
+                                                            {% csrf_token %}
+                                                            <button type="submit" class="btn btn-outline-danger btn-sm" title="{% translate 'Revoke' %}">
+                                                                <i class="bi bi-trash"></i>
+                                                            </button>
+                                                        </form>
+                                                    {% else %}
+                                                        <span class="text-muted small">{% translate '—' %}</span>
+                                                    {% endif %}
+                                                </td>
+                                            {% endif %}
+                                        </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    {% else %}
+                        <div class="text-center py-4">
+                            <p class="text-muted">{% translate 'No invitations.' %}</p>
+                        </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

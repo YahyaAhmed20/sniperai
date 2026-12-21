@@ -29,6 +29,7 @@
                                 <th>{% translate 'Slug' %}</th>
                                 <th>{% translate 'Description' %}</th>
                                 <th>{% translate 'Created' %}</th>
+                                <th>{% translate 'Actions' %}</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -45,6 +46,14 @@
                                 <td><code>{{ kb.slug }}</code></td>
                                 <td>{{ kb.description|default:"—" }}</td>
                                 <td>{{ kb.created_at|date:"Y-m-d" }}</td>
+                                <td>
+                                    <a
+                                        href="{% url 'conversations:chat' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=kb.slug %}"
+                                        class="btn btn-outline-primary btn-sm"
+                                    >
+                                        {% translate 'Chat' %}
+                                    </a>
+                                </td>
                             </tr>
                             {% endfor %}
                         </tbody>

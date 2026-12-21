@@ -1,0 +1,94 @@
+# ---------------------------------------------------------------------------
+# Example Terraform variable values
+# ---------------------------------------------------------------------------
+# Copy this file to terraform.tfvars and fill in real values.
+# NEVER commit terraform.tfvars to version control — it may contain secrets.
+# This .tfvars.example file is safe to commit (placeholders only).
+
+# ---------------------------------------------------------------------------
+# AWS Region
+# ---------------------------------------------------------------------------
+aws_region = "us-east-1"
+
+# ---------------------------------------------------------------------------
+# Project / environment naming
+# ---------------------------------------------------------------------------
+project_name = "sniperai"
+environment  = "dev"  # dev | staging | prod
+
+# ---------------------------------------------------------------------------
+# VPC and networking
+# ---------------------------------------------------------------------------
+vpc_cidr = "10.0.0.0/16"
+
+public_subnet_cidrs = [
+  "10.0.1.0/24",
+  "10.0.2.0/24",
+]
+
+private_subnet_cidrs = [
+  "10.0.10.0/24",
+  "10.0.20.0/24",
+]
+
+# availability_zones can be empty (auto-derived from AWS) or exactly 2 zones:
+# availability_zones = ["us-east-1a", "us-east-1b"]
+
+# ---------------------------------------------------------------------------
+# EC2 application server
+# ---------------------------------------------------------------------------
+instance_type = "t3.medium"
+instance_count = 2
+# ami_id is REQUIRED — replace with your region's Amazon Linux 2023 AMI:
+ami_id = "ami-REPLACE_WITH_YOUR_REGION_AMI"
+key_name = ""                         # Set your EC2 key pair name if you need SSH
+
+# ---------------------------------------------------------------------------
+# Container image (REQUIRED)
+# ---------------------------------------------------------------------------
+# Build and push your Django image to ECR or Docker Hub, then set the URI:
+container_image_uri = "123456789012.dkr.ecr.us-east-1.amazonaws.com/sniperai/app:latest"
+
+# See README.md for image build and publish instructions.
+
+# ---------------------------------------------------------------------------
+# RDS PostgreSQL
+# ---------------------------------------------------------------------------
+db_instance_class = "db.t3.micro"
+db_allocated_storage = 20
+db_engine_version = "15.7"
+db_name = "sniperai"
+db_username = "postgres"
+# db_password is REQUIRED — must be at least 12 chars with mixed case, digits:
+db_password = "REPLACE_WITH_STRONG_PASSWORD_123!"
+
+# ---------------------------------------------------------------------------
+# ElastiCache Redis
+# ---------------------------------------------------------------------------
+redis_node_type = "cache.t3.micro"
+redis_engine_version = "7.x"
+
+# ---------------------------------------------------------------------------
+# S3 bucket (REQUIRED — must be globally unique)
+# ---------------------------------------------------------------------------
+s3_bucket_name = "REPLACE_WITH_GLOBALLY_UNIQUE_BUCKET_NAME"
+
+# ---------------------------------------------------------------------------
+# Application settings
+# ---------------------------------------------------------------------------
+gunicorn_workers = 2
+gunicorn_bind = "0.0.0.0:8000"
+
+# ---------------------------------------------------------------------------
+# ALB
+# ---------------------------------------------------------------------------
+create_alb = true
+
+# ---------------------------------------------------------------------------
+# Secrets management
+# ---------------------------------------------------------------------------
+# use_secrets_manager = true  # Uncomment to store secrets in AWS Secrets Manager
+#                      (recommended for production)
+
+# secret_key is REQUIRED — must be at least 32 characters:
+secret_key = "REPLACE_WITH_A_LONG_RANDOM_SECRET_KEY_AT_LEAST_32_CHARS"

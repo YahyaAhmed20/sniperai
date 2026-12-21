@@ -1,1057 +1,1376 @@
 """
-Tests for organizations membership services and permission enforcement.
+Tests for Organization and Workspace management views.
 
-Covers the 21 required scenarios: owner/admin/member/viewer access rules,
-inactive membership/organization handling, duplicate membership prevention,
-reactivation preconditions, last-active-admin protection, cross-tenant
-isolation, and slug/IntegrityError safety.
+Covers:
+  - Permissions (owner vs member vs viewer vs unaffiliated user)
+  - Tenant isolation (cross-tenant access denied)
+  - Workspace creation, update, selection
+  - Organization update
+  - Membership views
+  - Organization membership management (add, role change, activate/deactivate)
+  - Workspace membership management (add, role change, activate/deactivate)
+  - Workspace Admin permissions
+  - Owner protection
+  - CSRF protection
 """
 
-from django.test import TestCase
-from django.core.exceptions import ValidationError, PermissionDenied
-from django.db import IntegrityError
+from django.test import TestCase, Client
+from django.urls import reverse
+from django.utils import timezone
 
-from django.contrib.auth import get_user_model
-
+from accounts.models import User
 from organizations.models import (
     Organization,
     Workspace,
     OrganizationMembership,
     WorkspaceMembership,
 )
-from organizations import services
-from organizations.services import (
-    OrganizationMembershipError,
-    WorkspaceMembershipError,
-)
-
-User = get_user_model()
 
 
-class OrganizationsServiceTestCase(TestCase):
-    """Base class with helper methods for creating test fixtures."""
+class BaseOrgTestCase(TestCase):
+    """Helper to create users, organizations, workspaces, and memberships."""
 
-    def create_user(self, email, password="password123", is_active=True, is_verified=True):
-        return User.objects.create_user(
-            email=email,
-            password=password,
-            is_active=is_active,
-            is_verified=is_verified,
-        )
-
-    def create_org(self, owner, name="Test Org", slug="test-org", is_active=True):
-        return Organization.objects.create(
-            owner=owner, name=name, slug=slug, is_active=is_active
-        )
-
-    def create_workspace(self, org, created_by, name="Test Workspace", slug="test-ws", is_active=True):
-        return Workspace.objects.create(
-            organization=org,
-            created_by=created_by,
-            name=name,
-            slug=slug,
-            is_active=is_active,
-        )
-
-    def create_org_membership(self, org, user, role="member", is_active=True):
-        return OrganizationMembership.objects.create(
-            organization=org, user=user, role=role, is_active=is_active
-        )
-
-    def create_ws_membership(self, workspace, user, role="member", is_active=True):
-        return WorkspaceMembership.objects.create(
-            workspace=workspace, user=user, role=role, is_active=is_active
-        )
-
-
-# ----------------------------------------------------------------------
-# 1. Organization owner can manage without OrganizationMembership.
-# ----------------------------------------------------------------------
-class TestOrganizationOwner(OrganizationsServiceTestCase):
     def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.org = self.create_org(self.owner)
-        # Deliberately NO OrganizationMembership row for the owner.
+        self.client = Client()
 
-    def test_owner_can_manage_organization_without_membership(self):
-        self.assertTrue(services.can_manage_organization(self.owner, self.org))
-        updated = services.update_organization(
-            organization=self.org, actor=self.owner, name="Renamed Org"
+        # Owner user
+        self.owner = User.objects.create_user(
+            email="owner@example.com",
+            password="TestPass123!",
         )
-        self.assertEqual(updated.name, "Renamed Org")
+        self.owner.is_active = True
+        self.owner.is_verified = True
+        self.owner.save()
 
-    def test_owner_can_delete_organization(self):
-        services.delete_organization(organization=self.org, actor=self.owner)
-        self.assertFalse(Organization.objects.filter(pk=self.org.pk).exists())
+        # Member user
+        self.member = User.objects.create_user(
+            email="member@example.com",
+            password="TestPass123!",
+        )
+        self.member.is_active = True
+        self.member.is_verified = True
+        self.member.save()
 
-    def test_owner_cannot_access_workspace_content_without_ws_membership(self):
-        workspace = self.create_workspace(self.org, self.owner)
-        self.assertFalse(services.can_access_workspace_content(self.owner, workspace))
+        # Viewer user
+        self.viewer = User.objects.create_user(
+            email="viewer@example.com",
+            password="TestPass123!",
+        )
+        self.viewer.is_active = True
+        self.viewer.is_verified = True
+        self.viewer.save()
+
+        # Unaffiliated user (no org membership)
+        self.outsider = User.objects.create_user(
+            email="outsider@example.com",
+            password="TestPass123!",
+        )
+        self.outsider.is_active = True
+        self.outsider.is_verified = True
+        self.outsider.save()
+
+        # Organization owned by self.owner
+        self.org = Organization.objects.create(
+            owner=self.owner,
+            name="Test Org",
+            slug="test-org",
+        )
+
+        # Workspace in the org
+        self.ws = Workspace.objects.create(
+            organization=self.org,
+            created_by=self.owner,
+            name="Test Workspace",
+            slug="test-ws",
+        )
+
+        # Owner has WorkspaceMembership admin
+        WorkspaceMembership.objects.create(
+            workspace=self.ws,
+            user=self.owner,
+            role="admin",
+            is_active=True,
+        )
+
+        # Member has org membership + workspace membership
+        OrganizationMembership.objects.create(
+            organization=self.org,
+            user=self.member,
+            role="member",
+            is_active=True,
+        )
+        WorkspaceMembership.objects.create(
+            workspace=self.ws,
+            user=self.member,
+            role="member",
+            is_active=True,
+        )
+
+        # Viewer has org membership + workspace membership
+        OrganizationMembership.objects.create(
+            organization=self.org,
+            user=self.viewer,
+            role="viewer",
+            is_active=True,
+        )
+        WorkspaceMembership.objects.create(
+            workspace=self.ws,
+            user=self.viewer,
+            role="viewer",
+            is_active=True,
+        )
+
+        # Another org for isolation tests
+        self.other_org = Organization.objects.create(
+            owner=self.outsider,
+            name="Other Org",
+            slug="other-org",
+        )
+        self.other_ws = Workspace.objects.create(
+            organization=self.other_org,
+            created_by=self.outsider,
+            name="Other Workspace",
+            slug="other-ws",
+        )
+        WorkspaceMembership.objects.create(
+            workspace=self.other_ws,
+            user=self.outsider,
+            role="admin",
+            is_active=True,
+        )
+
+
+class OrganizationDetailViewTests(BaseOrgTestCase):
+    """Tests for the organization detail view."""
+
+    def test_owner_can_view_organization(self):
+        self.client.force_login(self.owner)
+        response = self.client.get(
+            reverse("organizations:org_detail", kwargs={"org_slug": self.org.slug})
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.org.name)
+
+    def test_member_can_view_organization(self):
+        self.client.force_login(self.member)
+        response = self.client.get(
+            reverse("organizations:org_detail", kwargs={"org_slug": self.org.slug})
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_viewer_can_view_organization(self):
+        self.client.force_login(self.viewer)
+        response = self.client.get(
+            reverse("organizations:org_detail", kwargs={"org_slug": self.org.slug})
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_outsider_cannot_view_organization(self):
+        self.client.force_login(self.outsider)
+        response = self.client.get(
+            reverse("organizations:org_detail", kwargs={"org_slug": self.org.slug})
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_organization_shows_workspaces(self):
+        self.client.force_login(self.owner)
+        response = self.client.get(
+            reverse("organizations:org_detail", kwargs={"org_slug": self.org.slug})
+        )
+        self.assertContains(response, self.ws.name)
+
+
+class OrganizationUpdateViewTests(BaseOrgTestCase):
+    """Tests for updating an organization."""
+
+    def test_owner_can_update_organization(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse("organizations:org_update", kwargs={"org_slug": self.org.slug}),
+            {
+                "name": "Updated Org",
+                "slug": "updated-org",
+                "is_active": "on",
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse("organizations:org_detail", kwargs={"org_slug": "updated-org"}),
+        )
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.name, "Updated Org")
+
+    def test_member_cannot_update_organization(self):
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse("organizations:org_update", kwargs={"org_slug": self.org.slug}),
+            {
+                "name": "Hacked Org",
+                "slug": "hacked-org",
+                "is_active": "on",
+            },
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_outsider_cannot_update_organization(self):
+        self.client.force_login(self.outsider)
+        response = self.client.post(
+            reverse("organizations:org_update", kwargs={"org_slug": self.org.slug}),
+            {
+                "name": "Hacked Org",
+                "slug": "hacked-org",
+                "is_active": "on",
+            },
+        )
+        self.assertEqual(response.status_code, 403)
+
+
+class WorkspaceCreateViewTests(BaseOrgTestCase):
+    """Tests for creating a workspace."""
 
     def test_owner_can_create_workspace(self):
-        ws = services.create_workspace(
-            organization=self.org, actor=self.owner, name="WS", slug="ws"
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse("organizations:workspace_create", kwargs={"org_slug": self.org.slug}),
+            {
+                "name": "New Workspace",
+                "slug": "new-ws",
+            },
         )
-        self.assertEqual(ws.organization, self.org)
-        self.assertEqual(ws.created_by, self.owner)
-
-
-# ----------------------------------------------------------------------
-# 2. Organization admin can manage workspace metadata but not content without WS membership.
-# ----------------------------------------------------------------------
-class TestOrganizationAdmin(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.admin = self.create_user("admin@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.admin, role="admin")
-        self.workspace = self.create_workspace(self.org, self.owner)
-
-    def test_org_admin_can_manage_workspace_metadata(self):
-        self.assertTrue(services.can_manage_workspace(self.admin, self.workspace))
-        updated = services.update_workspace(
-            workspace=self.workspace, actor=self.admin, name="Renamed WS"
-        )
-        self.assertEqual(updated.name, "Renamed WS")
-
-    def test_org_admin_cannot_access_workspace_content_without_ws_membership(self):
-        self.assertFalse(services.can_access_workspace_content(self.admin, self.workspace))
-        self.assertFalse(services.can_write_workspace_content(self.admin, self.workspace))
-
-    def test_org_admin_cannot_delete_organization(self):
-        with self.assertRaises(PermissionDenied):
-            services.delete_organization(organization=self.org, actor=self.admin)
-
-
-# ----------------------------------------------------------------------
-# 3. Active organization + workspace memberships grant correct access.
-# ----------------------------------------------------------------------
-class TestActiveMemberships(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.member = self.create_user("member@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.member, role="member")
-        self.workspace = self.create_workspace(self.org, self.owner)
-        self.create_ws_membership(self.workspace, self.member, role="member")
-
-    def test_member_can_access_and_write_content(self):
-        self.assertTrue(services.can_access_workspace_content(self.member, self.workspace))
-        self.assertTrue(services.can_write_workspace_content(self.member, self.workspace))
-
-    def test_get_authorized_workspace_returns_workspace_for_member(self):
-        ws = services.get_authorized_workspace(
-            user=self.member,
-            org_slug=self.org.slug,
-            workspace_slug=self.workspace.slug,
-        )
-        self.assertEqual(ws, self.workspace)
-
-
-# ----------------------------------------------------------------------
-# 4. Inactive OrganizationMembership denies access even when WorkspaceMembership active.
-# ----------------------------------------------------------------------
-class TestInactiveOrgMembership(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.user = self.create_user("user@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.user, role="member", is_active=True)
-        self.workspace = self.create_workspace(self.org, self.owner)
-        self.create_ws_membership(self.workspace, self.user, role="member", is_active=True)
-
-    def test_inactive_org_membership_denies_access(self):
-        services.deactivate_organization_membership(
-            organization=self.org, actor=self.owner, user_id=self.user.id
-        )
-        self.assertFalse(services.can_access_workspace_content(self.user, self.workspace))
-        self.assertFalse(services.can_write_workspace_content(self.user, self.workspace))
-
-
-# ----------------------------------------------------------------------
-# 5. Inactive WorkspaceMembership denies access.
-# ----------------------------------------------------------------------
-class TestInactiveWorkspaceMembership(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.user = self.create_user("user@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.user, role="member")
-        self.workspace = self.create_workspace(self.org, self.owner)
-        self.create_ws_membership(self.workspace, self.user, role="member", is_active=True)
-
-    def test_inactive_workspace_membership_denies_access(self):
-        services.deactivate_workspace_membership(
-            workspace=self.workspace, actor=self.owner, user_id=self.user.id
-        )
-        self.assertFalse(services.can_access_workspace_content(self.user, self.workspace))
-        self.assertFalse(services.can_write_workspace_content(self.user, self.workspace))
-
-
-# ----------------------------------------------------------------------
-# 6. Inactive Organization denies workspace content access.
-# ----------------------------------------------------------------------
-class TestInactiveOrganization(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.user = self.create_user("user@example.com")
-        self.org = self.create_org(self.owner, is_active=True)
-        self.create_org_membership(self.org, self.user, role="member")
-        self.workspace = self.create_workspace(self.org, self.owner, is_active=True)
-        self.create_ws_membership(self.workspace, self.user, role="member")
-
-    def test_inactive_organization_denies_content_access(self):
-        services.update_organization(
-            organization=self.org, actor=self.owner, is_active=False
-        )
-        self.assertFalse(services.can_access_workspace_content(self.user, self.workspace))
-        self.assertFalse(services.can_write_workspace_content(self.user, self.workspace))
-
-    def test_owner_can_reactivate_inactive_organization(self):
-        services.update_organization(
-            organization=self.org, actor=self.owner, is_active=False
-        )
-        self.assertTrue(services.can_manage_organization(self.owner, self.org))
-        services.update_organization(
-            organization=self.org, actor=self.owner, is_active=True
-        )
-        self.assertTrue(self.org.is_active)
-
-
-# ----------------------------------------------------------------------
-# 14. Inactive Workspace content access (active-state authorization gap).
-# ----------------------------------------------------------------------
-class TestInactiveWorkspace(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.member = self.create_user("member@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.member, role="member")
-        self.active_workspace = self.create_workspace(
-            self.org, self.owner, slug="active-ws", is_active=True
-        )
-        self.inactive_workspace = self.create_workspace(
-            self.org, self.owner, slug="inactive-ws", is_active=False
-        )
-        self.create_ws_membership(
-            self.active_workspace, self.member, role="member"
-        )
-        self.create_ws_membership(
-            self.inactive_workspace, self.member, role="member"
-        )
-
-    def test_inactive_workspace_denies_content_access(self):
-        self.assertFalse(
-            services.can_access_workspace_content(self.member, self.inactive_workspace)
-        )
-        self.assertFalse(
-            services.can_write_workspace_content(self.member, self.inactive_workspace)
-        )
-
-    def test_inactive_workspace_excluded_from_content_queryset(self):
-        qs = services.workspace_content_queryset(self.member)
-        self.assertIn(self.active_workspace, list(qs))
-        self.assertNotIn(self.inactive_workspace, list(qs))
-
-    def test_inactive_workspace_does_not_affect_active_workspace_access(self):
-        self.assertTrue(
-            services.can_access_workspace_content(self.member, self.active_workspace)
+        self.assertRedirects(
+            response,
+            reverse("organizations:org_detail", kwargs={"org_slug": self.org.slug}),
         )
         self.assertTrue(
-            services.can_write_workspace_content(self.member, self.active_workspace)
+            Workspace.objects.filter(
+                organization=self.org, slug="new-ws"
+            ).exists()
         )
 
-    def test_org_admin_can_manage_inactive_workspace_metadata(self):
-        # Authorized admin can still manage/reactivate an inactive workspace.
-        org_membership = OrganizationMembership.objects.get(
+    def test_member_cannot_create_workspace(self):
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse("organizations:workspace_create", kwargs={"org_slug": self.org.slug}),
+            {
+                "name": "Hacked WS",
+                "slug": "hacked-ws",
+            },
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(
+            Workspace.objects.filter(
+                organization=self.org, slug="hacked-ws"
+            ).exists()
+        )
+
+
+class WorkspaceUpdateViewTests(BaseOrgTestCase):
+    """Tests for updating a workspace."""
+
+    def test_owner_can_update_workspace(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_update",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+            {
+                "name": "Updated Workspace",
+                "slug": "updated-ws",
+                "is_active": "on",
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse("organizations:org_detail", kwargs={"org_slug": self.org.slug}),
+        )
+        self.ws.refresh_from_db()
+        self.assertEqual(self.ws.name, "Updated Workspace")
+
+    def test_member_cannot_update_workspace(self):
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_update",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+            {
+                "name": "Hacked WS",
+                "slug": "hacked-ws",
+                "is_active": "on",
+            },
+        )
+        self.assertEqual(response.status_code, 403)
+
+
+class WorkspaceSelectViewTests(BaseOrgTestCase):
+    """Tests for selecting an active workspace."""
+
+    def test_owner_can_select_workspace(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_select",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            )
+        )
+        self.assertRedirects(response, reverse("core:dashboard"))
+        self.assertEqual(
+            self.client.session.get("active_workspace_id"), self.ws.id
+        )
+        self.assertEqual(
+            self.client.session.get("active_workspace_slug"), self.ws.slug
+        )
+
+    def test_select_workspace_get_rejected(self):
+        self.client.force_login(self.owner)
+        response = self.client.get(
+            reverse(
+                "organizations:workspace_select",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            )
+        )
+        self.assertEqual(response.status_code, 405)
+
+    def test_outsider_cannot_select_workspace(self):
+        self.client.force_login(self.outsider)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_select",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            )
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertIsNone(
+            self.client.session.get("active_workspace_id")
+        )
+
+    def test_inactive_workspace_cannot_be_selected(self):
+        self.client.force_login(self.owner)
+        self.ws.is_active = False
+        self.ws.save()
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_select",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            )
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertIsNone(
+            self.client.session.get("active_workspace_id")
+        )
+
+    def test_select_workspace_csrf_required(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        response = csrf_client.post(
+            reverse(
+                "organizations:workspace_select",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            )
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_select_workspace_csrf_valid(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        csrf_client.get(
+            reverse(
+                "organizations:org_detail",
+                kwargs={"org_slug": self.org.slug},
+            )
+        )
+        csrf_token = csrf_client.cookies.get("csrftoken")
+        self.assertIsNotNone(csrf_token)
+        response = csrf_client.post(
+            reverse(
+                "organizations:workspace_select",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+            {"csrfmiddlewaretoken": csrf_token.value},
+        )
+        self.assertRedirects(response, reverse("core:dashboard"))
+        self.assertEqual(
+            csrf_client.session.get("active_workspace_id"), self.ws.id
+        )
+
+
+class OrganizationMembershipsViewTests(BaseOrgTestCase):
+    """Tests for the organization memberships view."""
+
+    def test_owner_can_view_memberships(self):
+        self.client.force_login(self.owner)
+        response = self.client.get(
+            reverse("organizations:org_memberships", kwargs={"org_slug": self.org.slug})
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.member.email)
+
+    def test_member_cannot_view_memberships(self):
+        self.client.force_login(self.member)
+        response = self.client.get(
+            reverse("organizations:org_memberships", kwargs={"org_slug": self.org.slug})
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_normal_user_sees_only_owned_workspaces_in_same_org(self):
+        hidden_ws = Workspace.objects.create(
+            organization=self.org,
+            created_by=self.owner,
+            name="Hidden Workspace",
+            slug="hidden-ws",
+        )
+
+        self.client.force_login(self.member)
+        response = self.client.get(
+            reverse("organizations:org_detail", kwargs={"org_slug": self.org.slug})
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "Hidden Workspace")
+        self.assertContains(response, self.ws.name)
+
+
+class TenantIsolationTests(BaseOrgTestCase):
+    """Tests that users cannot access other tenants' resources."""
+
+    def test_outsider_cannot_access_other_org(self):
+        self.client.force_login(self.outsider)
+        response = self.client.get(
+            reverse("organizations:org_detail", kwargs={"org_slug": self.org.slug})
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_owner_cannot_access_other_org(self):
+        self.client.force_login(self.owner)
+        response = self.client.get(
+            reverse(
+                "organizations:org_detail",
+                kwargs={"org_slug": self.other_org.slug},
+            )
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_member_cannot_access_other_org_workspace(self):
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_select",
+                kwargs={
+                    "org_slug": self.other_org.slug,
+                    "workspace_slug": self.other_ws.slug,
+                },
+            )
+        )
+        self.assertEqual(response.status_code, 403)
+
+
+class WorkspaceReactivateTests(BaseOrgTestCase):
+    """Tests for reactivating inactive workspaces."""
+
+    def test_admin_can_reactivate_inactive_workspace(self):
+        self.client.force_login(self.owner)
+        self.ws.is_active = False
+        self.ws.save()
+
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_reactivate",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            )
+        )
+        self.assertRedirects(
+            response,
+            reverse("organizations:org_detail", kwargs={"org_slug": self.org.slug}),
+        )
+        self.ws.refresh_from_db()
+        self.assertTrue(self.ws.is_active)
+
+    def test_member_cannot_reactivate_workspace(self):
+        self.client.force_login(self.member)
+        self.ws.is_active = False
+        self.ws.save()
+
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_reactivate",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            )
+        )
+        self.assertEqual(response.status_code, 403)
+        self.ws.refresh_from_db()
+        self.assertFalse(self.ws.is_active)
+
+    def test_outsider_cannot_reactivate_workspace(self):
+        self.client.force_login(self.outsider)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_reactivate",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            )
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_reactivate_workspace_csrf_required(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        self.ws.is_active = False
+        self.ws.save()
+        response = csrf_client.post(
+            reverse(
+                "organizations:workspace_reactivate",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            )
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_admin_sees_inactive_workspaces(self):
+        self.client.force_login(self.owner)
+        self.ws.is_active = False
+        self.ws.save()
+
+        response = self.client.get(
+            reverse("organizations:org_detail", kwargs={"org_slug": self.org.slug})
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.ws.name)
+        self.assertContains(response, "Inactive")
+
+    def test_normal_user_sees_only_active_workspaces(self):
+        self.client.force_login(self.member)
+        self.ws.is_active = False
+        self.ws.save()
+
+        response = self.client.get(
+            reverse("organizations:org_detail", kwargs={"org_slug": self.org.slug})
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, self.ws.name)
+
+    def test_admin_cannot_access_other_org_inactive_workspace(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_reactivate",
+                kwargs={
+                    "org_slug": self.other_org.slug,
+                    "workspace_slug": self.other_ws.slug,
+                },
+            )
+        )
+        self.assertEqual(response.status_code, 403)
+
+
+class OrganizationMembershipManagementTests(BaseOrgTestCase):
+    """Tests for organization membership management (add, role change, activate/deactivate)."""
+
+    def test_owner_can_add_organization_member(self):
+        new_user = User.objects.create_user(
+            email="newmember@example.com",
+            password="TestPass123!",
+        )
+        new_user.is_active = True
+        new_user.is_verified = True
+        new_user.save()
+
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_add",
+                kwargs={"org_slug": self.org.slug},
+            ),
+            {"email": "newmember@example.com", "role": "member"},
+        )
+        self.assertRedirects(
+            response,
+            reverse("organizations:org_memberships", kwargs={"org_slug": self.org.slug}),
+        )
+        self.assertTrue(
+            OrganizationMembership.objects.filter(
+                organization=self.org, user=new_user, is_active=True
+            ).exists()
+        )
+
+    def test_admin_can_add_organization_member(self):
+        org_mem = OrganizationMembership.objects.get(
             organization=self.org, user=self.member
         )
-        org_membership.role = "admin"
-        org_membership.save()
-        self.assertTrue(
-            services.can_manage_workspace_metadata(self.member, self.inactive_workspace)
+        org_mem.role = "admin"
+        org_mem.save()
+
+        new_user = User.objects.create_user(
+            email="newmember2@example.com",
+            password="TestPass123!",
+        )
+        new_user.is_active = True
+        new_user.is_verified = True
+        new_user.save()
+
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_add",
+                kwargs={"org_slug": self.org.slug},
+            ),
+            {"email": "newmember2@example.com", "role": "viewer"},
+        )
+        self.assertRedirects(
+            response,
+            reverse("organizations:org_memberships", kwargs={"org_slug": self.org.slug}),
         )
         self.assertTrue(
-            services.can_manage_workspace_memberships(self.member, self.inactive_workspace)
+            OrganizationMembership.objects.filter(
+                organization=self.org, user=new_user, role="viewer", is_active=True
+            ).exists()
         )
 
-    def test_inactive_workspace_isolation_respected_across_orgs(self):
-        other_owner = self.create_user("other@example.com")
-        other_org = self.create_org(other_owner, slug="other-org")
-        other_inactive_ws = self.create_workspace(
-            other_org, other_owner, slug="other-inactive-ws", is_active=False
+    def test_viewer_cannot_add_organization_member(self):
+        self.client.force_login(self.viewer)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_add",
+                kwargs={"org_slug": self.org.slug},
+            ),
+            {"email": "newmember@example.com", "role": "member"},
         )
-        # user_a has no membership in other_org; inactive workspace must not leak.
-        self.assertNotIn(
-            other_inactive_ws, list(services.workspace_content_queryset(self.member))
+        self.assertEqual(response.status_code, 403)
+
+    def test_outsider_cannot_add_organization_member(self):
+        self.client.force_login(self.outsider)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_add",
+                kwargs={"org_slug": self.org.slug},
+            ),
+            {"email": "newmember@example.com", "role": "member"},
         )
-        self.assertFalse(
-            services.can_access_workspace_content(self.member, other_inactive_ws)
+        self.assertEqual(response.status_code, 403)
+
+    def test_add_duplicate_organization_member_rejected(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_add",
+                kwargs={"org_slug": self.org.slug},
+            ),
+            {"email": self.member.email, "role": "admin"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            OrganizationMembership.objects.filter(
+                organization=self.org, user=self.member
+            ).count(),
+            1,
         )
 
+    def test_add_nonexistent_user_rejected(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_add",
+                kwargs={"org_slug": self.org.slug},
+            ),
+            {"email": "nonexistent@example.com", "role": "member"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            OrganizationMembership.objects.filter(
+                organization=self.org, user__email="nonexistent@example.com"
+            ).count(),
+            0,
+        )
 
-# ----------------------------------------------------------------------
-# 7. Viewer cannot write content; member can write content.
-# ----------------------------------------------------------------------
-class TestRoles(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.viewer = self.create_user("viewer@example.com")
-        self.member = self.create_user("member@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.viewer, role="viewer")
-        self.create_org_membership(self.org, self.member, role="member")
-        self.workspace = self.create_workspace(self.org, self.owner)
-        self.create_ws_membership(self.workspace, self.viewer, role="viewer")
-        self.create_ws_membership(self.workspace, self.member, role="member")
+    def test_owner_can_change_member_role(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_role",
+                kwargs={"org_slug": self.org.slug, "user_id": self.member.id},
+            ),
+            {"role": "admin"},
+        )
+        self.assertRedirects(
+            response,
+            reverse("organizations:org_memberships", kwargs={"org_slug": self.org.slug}),
+        )
+        org_mem = OrganizationMembership.objects.get(
+            organization=self.org, user=self.member
+        )
+        self.assertEqual(org_mem.role, "admin")
 
-    def test_viewer_cannot_write(self):
-        self.assertTrue(services.can_access_workspace_content(self.viewer, self.workspace))
-        self.assertFalse(services.can_write_workspace_content(self.viewer, self.workspace))
+    def test_owner_cannot_change_owner_role(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_role",
+                kwargs={"org_slug": self.org.slug, "user_id": self.owner.id},
+            ),
+            {"role": "viewer"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.owner, self.owner)
 
-    def test_member_can_write(self):
-        self.assertTrue(services.can_access_workspace_content(self.member, self.workspace))
-        self.assertTrue(services.can_write_workspace_content(self.member, self.workspace))
+    def test_member_can_change_viewer_role(self):
+        org_mem = OrganizationMembership.objects.get(
+            organization=self.org, user=self.member
+        )
+        org_mem.role = "admin"
+        org_mem.save()
 
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_role",
+                kwargs={"org_slug": self.org.slug, "user_id": self.viewer.id},
+            ),
+            {"role": "member"},
+        )
+        self.assertRedirects(
+            response,
+            reverse("organizations:org_memberships", kwargs={"org_slug": self.org.slug}),
+        )
+        org_mem = OrganizationMembership.objects.get(
+            organization=self.org, user=self.viewer
+        )
+        self.assertEqual(org_mem.role, "member")
 
-# ----------------------------------------------------------------------
-# 8. Workspace Admin permissions correctly enforced.
-# ----------------------------------------------------------------------
-class TestWorkspaceAdmin(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.ws_admin = self.create_user("wsadmin@example.com")
-        self.org = self.create_org(self.owner)
-        # Workspace admin who is an org MEMBER (not org admin) — cannot manage org settings.
-        self.create_org_membership(self.org, self.ws_admin, role="member")
-        self.workspace = self.create_workspace(self.org, self.owner)
-        self.create_ws_membership(self.workspace, self.ws_admin, role="admin")
-
-    def test_ws_admin_can_manage_workspace(self):
-        self.assertTrue(services.can_manage_workspace(self.ws_admin, self.workspace))
-
-    def test_ws_admin_can_access_content(self):
-        self.assertTrue(services.can_access_workspace_content(self.ws_admin, self.workspace))
-        self.assertTrue(services.can_write_workspace_content(self.ws_admin, self.workspace))
-
-    def test_ws_admin_cannot_manage_organization_settings(self):
-        self.assertFalse(services.can_manage_organization(self.ws_admin, self.org))
-        with self.assertRaises(PermissionDenied):
-            services.update_organization(
-                organization=self.org, actor=self.ws_admin, name="Hacked"
+    def test_owner_can_deactivate_member(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_deactivate",
+                kwargs={"org_slug": self.org.slug, "user_id": self.member.id},
             )
+        )
+        self.assertRedirects(
+            response,
+            reverse("organizations:org_memberships", kwargs={"org_slug": self.org.slug}),
+        )
+        org_mem = OrganizationMembership.objects.get(
+            organization=self.org, user=self.member
+        )
+        self.assertFalse(org_mem.is_active)
+
+    def test_owner_can_reactivate_member(self):
+        org_mem = OrganizationMembership.objects.get(
+            organization=self.org, user=self.member
+        )
+        org_mem.is_active = False
+        org_mem.save()
+
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_reactivate",
+                kwargs={"org_slug": self.org.slug, "user_id": self.member.id},
+            )
+        )
+        self.assertRedirects(
+            response,
+            reverse("organizations:org_memberships", kwargs={"org_slug": self.org.slug}),
+        )
+        org_mem.refresh_from_db()
+        self.assertTrue(org_mem.is_active)
+
+    def test_owner_cannot_deactivate_self(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_deactivate",
+                kwargs={"org_slug": self.org.slug, "user_id": self.owner.id},
+            )
+        )
+        self.assertEqual(response.status_code, 302)
+        self.owner.refresh_from_db()
+        self.assertTrue(self.owner.is_active)
+
+    def test_csrf_required_for_org_membership_add(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        response = csrf_client.post(
+            reverse(
+                "organizations:org_membership_add",
+                kwargs={"org_slug": self.org.slug},
+            ),
+            {"email": "newmember@example.com", "role": "member"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_csrf_required_for_org_membership_role(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        response = csrf_client.post(
+            reverse(
+                "organizations:org_membership_role",
+                kwargs={"org_slug": self.org.slug, "user_id": self.member.id},
+            ),
+            {"role": "admin"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+
+class WorkspaceMembershipManagementTests(BaseOrgTestCase):
+    """Tests for workspace membership management."""
+
+    def test_owner_can_add_workspace_member(self):
+        new_user = User.objects.create_user(
+            email="wsnew@example.com",
+            password="TestPass123!",
+        )
+        new_user.is_active = True
+        new_user.is_verified = True
+        new_user.save()
+        OrganizationMembership.objects.create(
+            organization=self.org,
+            user=new_user,
+            role="member",
+            is_active=True,
+        )
+
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_add",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+            {"email": "wsnew@example.com", "role": "member"},
+        )
+        self.assertRedirects(
+            response,
+            reverse(
+                "organizations:workspace_memberships",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+        )
+        self.assertTrue(
+            WorkspaceMembership.objects.filter(
+                workspace=self.ws, user=new_user, is_active=True
+            ).exists()
+        )
+
+    def test_member_cannot_add_workspace_member(self):
+        new_user = User.objects.create_user(
+            email="wsnew2@example.com",
+            password="TestPass123!",
+        )
+        new_user.is_active = True
+        new_user.is_verified = True
+        new_user.save()
+        OrganizationMembership.objects.create(
+            organization=self.org,
+            user=new_user,
+            role="member",
+            is_active=True,
+        )
+
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_add",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+            {"email": "wsnew2@example.com", "role": "member"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_outsider_cannot_add_workspace_member(self):
+        self.client.force_login(self.outsider)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_add",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+            {"email": "newmember@example.com", "role": "member"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_add_user_without_org_membership_rejected(self):
+        new_user = User.objects.create_user(
+            email="noorg@example.com",
+            password="TestPass123!",
+        )
+        new_user.is_active = True
+        new_user.is_verified = True
+        new_user.save()
+
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_add",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+            {"email": "noorg@example.com", "role": "member"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(
+            WorkspaceMembership.objects.filter(
+                workspace=self.ws, user=new_user
+            ).exists()
+        )
+
+    def test_owner_can_change_workspace_member_role(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_role",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                    "user_id": self.member.id,
+                },
+            ),
+            {"role": "admin"},
+        )
+        self.assertRedirects(
+            response,
+            reverse(
+                "organizations:workspace_memberships",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+        )
+        ws_mem = WorkspaceMembership.objects.get(
+            workspace=self.ws, user=self.member
+        )
+        self.assertEqual(ws_mem.role, "admin")
+
+    def test_owner_can_deactivate_workspace_member(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_deactivate",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                    "user_id": self.member.id,
+                },
+            )
+        )
+        self.assertRedirects(
+            response,
+            reverse(
+                "organizations:workspace_memberships",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+        )
+        ws_mem = WorkspaceMembership.objects.get(
+            workspace=self.ws, user=self.member
+        )
+        self.assertFalse(ws_mem.is_active)
+
+    def test_owner_can_reactivate_workspace_member(self):
+        ws_mem = WorkspaceMembership.objects.get(
+            workspace=self.ws, user=self.member
+        )
+        ws_mem.is_active = False
+        ws_mem.save()
+
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_reactivate",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                    "user_id": self.member.id,
+                },
+            )
+        )
+        self.assertRedirects(
+            response,
+            reverse(
+                "organizations:workspace_memberships",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+        )
+        ws_mem.refresh_from_db()
+        self.assertTrue(ws_mem.is_active)
+
+    def test_member_cannot_access_other_org_workspace_memberships(self):
+        self.client.force_login(self.member)
+        response = self.client.get(
+            reverse(
+                "organizations:workspace_memberships",
+                kwargs={
+                    "org_slug": self.other_org.slug,
+                    "workspace_slug": self.other_ws.slug,
+                },
+            )
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_csrf_required_for_workspace_membership_add(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        response = csrf_client.post(
+            reverse(
+                "organizations:workspace_membership_add",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+            {"email": "newmember@example.com", "role": "member"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_csrf_required_for_workspace_membership_role(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        response = csrf_client.post(
+            reverse(
+                "organizations:workspace_membership_role",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                    "user_id": self.member.id,
+                },
+            ),
+            {"role": "admin"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+
+class WorkspaceAdminMembershipTests(BaseOrgTestCase):
+    def setUp(self):
+        super().setUp()
+        ws_mem = WorkspaceMembership.objects.get(
+            workspace=self.ws, user=self.member
+        )
+        ws_mem.role = "admin"
+        ws_mem.save()
 
     def test_ws_admin_can_add_workspace_member(self):
-        new_user = self.create_user("newuser@example.com")
-        self.create_org_membership(self.org, new_user, role="member")
-        ms = services.add_workspace_member(
-            workspace=self.workspace, actor=self.ws_admin, user_email=new_user.email, role="member"
+        new_user = User.objects.create_user(
+            email="wsadminnew@example.com",
+            password="TestPass123!",
         )
-        self.assertEqual(ms.user, new_user)
-        self.assertEqual(ms.role, "member")
-
-    def test_ws_admin_cannot_promote_self_to_admin(self):
-        # self.ws_admin is already admin; create another admin and try self-promotion logic
-        other = self.create_user("other@example.com")
-        self.create_org_membership(self.org, other, role="member")
-        self.create_ws_membership(self.workspace, other, role="member")
-        # other tries to promote self to admin
-        with self.assertRaises(PermissionDenied):
-            services.change_workspace_membership_role(
-                workspace=self.workspace,
-                actor=other,
-                user_id=other.id,
-                new_role="admin",
-            )
-
-
-# ----------------------------------------------------------------------
-# 9. Non-admin cannot change organization membership roles.
-# ----------------------------------------------------------------------
-class TestNonAdminRoleChange(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.member = self.create_user("member@example.com")
-        self.other = self.create_user("other@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.member, role="member")
-        self.create_org_membership(self.org, self.other, role="member")
-
-    def test_non_admin_cannot_change_org_member_role(self):
-        with self.assertRaises(PermissionDenied):
-            services.change_organization_membership_role(
-                organization=self.org,
-                actor=self.member,
-                user_id=self.other.id,
-                new_role="admin",
-            )
-
-
-# ----------------------------------------------------------------------
-# 10. Unauthorized cross-organization membership mutations are denied.
-# ----------------------------------------------------------------------
-class TestCrossOrg(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner_a = self.create_user("ownera@example.com")
-        self.owner_b = self.create_user("ownerb@example.com")
-        self.user_a = self.create_user("usera@example.com")
-        self.org_a = self.create_org(self.owner_a, slug="org-a")
-        self.org_b = self.create_org(self.owner_b, slug="org-b")
-        self.create_org_membership(self.org_a, self.user_a, role="member")
-
-    def test_user_cannot_manage_membership_in_other_org(self):
-        with self.assertRaises(PermissionDenied):
-            services.add_organization_member(
-                organization=self.org_b,
-                actor=self.user_a,
-                user_email="someone@example.com",
-                role="member",
-            )
-
-    def test_get_authorized_organization_denies_cross_tenant(self):
-        with self.assertRaises(PermissionDenied):
-            services.get_authorized_organization(
-                user=self.user_a, org_slug="org-b", required_role=None
-            )
-
-
-# ----------------------------------------------------------------------
-# 11. Cross-tenant lookup does not expose unauthorized objects.
-# ----------------------------------------------------------------------
-class TestCrossTenantLookup(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner_a = self.create_user("ownera@example.com")
-        self.owner_b = self.create_user("ownerb@example.com")
-        self.user_a = self.create_user("usera@example.com")
-        self.org_a = self.create_org(self.owner_a, slug="org-a")
-        self.org_b = self.create_org(self.owner_b, slug="org-b")
-        self.workspace_a = self.create_workspace(self.org_a, self.owner_a, slug="ws-a")
-        self.workspace_b = self.create_workspace(self.org_b, self.owner_b, slug="ws-b")
-        self.create_org_membership(self.org_a, self.user_a, role="member")
-        self.create_ws_membership(self.workspace_a, self.user_a, role="member")
-
-    def test_get_authorized_workspace_denies_other_org(self):
-        with self.assertRaises(PermissionDenied):
-            services.get_authorized_workspace(
-                user=self.user_a,
-                org_slug="org-b",
-                workspace_slug="ws-b",
-            )
-
-    def test_workspace_content_queryset_excludes_other_org(self):
-        qs = services.workspace_content_queryset(self.user_a)
-        self.assertNotIn(self.workspace_b, list(qs))
-        self.assertIn(self.workspace_a, list(qs))
-
-    def test_organization_access_queryset_excludes_other_org(self):
-        qs = services.organization_access_queryset(self.user_a)
-        self.assertNotIn(self.org_b, list(qs))
-        self.assertIn(self.org_a, list(qs))
-
-
-# ----------------------------------------------------------------------
-# 12. Duplicate active membership is rejected.
-# ----------------------------------------------------------------------
-class TestDuplicateMembership(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.actor = self.create_user("actor@example.com")
-        self.user = self.create_user("user@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.actor, role="admin")
-        self.create_org_membership(self.org, self.user, role="member", is_active=True)
-
-    def test_duplicate_active_org_membership_rejected(self):
-        with self.assertRaises(services.OrganizationMembershipError):
-            services.add_organization_member(
-                organization=self.org,
-                actor=self.actor,
-                user_email=self.user.email,
-                role="member",
-            )
-
-    def test_duplicate_active_ws_membership_rejected(self):
-        workspace = self.create_workspace(self.org, self.owner)
-        self.create_ws_membership(workspace, self.user, role="member", is_active=True)
-        with self.assertRaises(services.WorkspaceMembershipError):
-            services.add_workspace_member(
-                workspace=workspace,
-                actor=self.owner,
-                user_email=self.user.email,
-                role="member",
-            )
-
-
-# ----------------------------------------------------------------------
-# 13. Inactive membership cannot be duplicated and requires reactivation.
-# ----------------------------------------------------------------------
-class TestInactiveMembershipReactivation(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.actor = self.create_user("actor@example.com")
-        self.user = self.create_user("user@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.actor, role="admin")
-        self.create_org_membership(self.org, self.user, role="member", is_active=False)
-
-    def test_inactive_membership_cannot_be_duplicated(self):
-        with self.assertRaises(services.OrganizationMembershipError):
-            services.add_organization_member(
-                organization=self.org,
-                actor=self.actor,
-                user_email=self.user.email,
-                role="member",
-            )
-
-    def test_reactivation_restores_membership(self):
-        restored = services.reactivate_organization_membership(
-            organization=self.org, actor=self.actor, user_id=self.user.id
-        )
-        self.assertTrue(restored.is_active)
-        self.assertTrue(
-            OrganizationMembership.objects.get(pk=restored.pk).is_active
-        )
-
-    def test_reactivation_requires_active_target_user(self):
-        inactive_user = self.create_user("inactive@example.com", is_active=False)
+        new_user.is_active = True
+        new_user.is_verified = True
+        new_user.save()
         OrganizationMembership.objects.create(
-            organization=self.org, user=inactive_user, role="member", is_active=False
+            organization=self.org,
+            user=new_user,
+            role="member",
+            is_active=True,
         )
-        with self.assertRaises(ValidationError):
-            services.reactivate_organization_membership(
-                organization=self.org, actor=self.actor, user_id=inactive_user.id
-            )
 
-
-# ----------------------------------------------------------------------
-# 14. Organization owner cannot be added as normal member.
-# ----------------------------------------------------------------------
-class TestOwnerNotMember(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.admin = self.create_user("admin@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.admin, role="admin")
-
-    def test_owner_cannot_be_added_as_member(self):
-        with self.assertRaises(services.OrganizationMembershipError):
-            services.add_organization_member(
-                organization=self.org,
-                actor=self.admin,
-                user_email=self.owner.email,
-                role="member",
-            )
-
-
-# ----------------------------------------------------------------------
-# 15. Last active Workspace Admin cannot be removed/demoted/deactivated.
-# ----------------------------------------------------------------------
-class TestLastAdminProtection(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.admin = self.create_user("admin@example.com")
-        self.member = self.create_user("member@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.admin, role="admin")
-        self.create_org_membership(self.org, self.member, role="member")
-        self.workspace = self.create_workspace(self.org, self.owner)
-        self.create_ws_membership(self.workspace, self.admin, role="admin")
-        self.create_ws_membership(self.workspace, self.member, role="member")
-
-    def test_cannot_remove_last_active_ws_admin(self):
-        with self.assertRaises(services.WorkspaceMembershipError):
-            services.remove_workspace_member(
-                workspace=self.workspace, actor=self.owner, user_id=self.admin.id
-            )
-
-    def test_cannot_deactivate_last_active_ws_admin(self):
-        with self.assertRaises(services.WorkspaceMembershipError):
-            services.deactivate_workspace_membership(
-                workspace=self.workspace, actor=self.owner, user_id=self.admin.id
-            )
-
-    def test_cannot_demote_last_active_ws_admin(self):
-        with self.assertRaises(services.WorkspaceMembershipError):
-            services.change_workspace_membership_role(
-                workspace=self.workspace,
-                actor=self.owner,
-                user_id=self.admin.id,
-                new_role="member",
-            )
-
-    def test_can_remove_ws_admin_when_another_admin_exists(self):
-        second_admin = self.create_user("admin2@example.com")
-        self.create_org_membership(self.org, second_admin, role="member")
-        self.create_ws_membership(self.workspace, second_admin, role="admin")
-        services.remove_workspace_member(
-            workspace=self.workspace, actor=self.owner, user_id=self.admin.id
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_add",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+            {"email": "wsadminnew@example.com", "role": "member"},
         )
-        self.assertFalse(
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(
             WorkspaceMembership.objects.filter(
-                workspace=self.workspace, user=self.admin
+                workspace=self.ws, user=new_user, is_active=True
             ).exists()
         )
 
-
-# ----------------------------------------------------------------------
-# 16. Inactive actors and inactive target users are rejected.
-# ----------------------------------------------------------------------
-class TestInactiveUsers(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.inactive_actor = self.create_user("inactive-actor@example.com", is_active=False)
-        self.inactive_target = self.create_user("inactive-target@example.com", is_active=False)
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.owner, role="admin")
-
-    def test_inactive_actor_rejected(self):
-        with self.assertRaises(ValidationError):
-            services.add_organization_member(
-                organization=self.org,
-                actor=self.inactive_actor,
-                user_email="someone@example.com",
-                role="member",
-            )
-
-    def test_inactive_target_rejected(self):
-        with self.assertRaises(ValidationError):
-            services.add_organization_member(
-                organization=self.org,
-                actor=self.owner,
-                user_email=self.inactive_target.email,
-                role="member",
-            )
-
-    def test_inactive_actor_cannot_manage_workspace(self):
-        workspace = self.create_workspace(self.org, self.owner)
-        self.assertFalse(services.can_manage_workspace(self.inactive_actor, workspace))
-
-
-# ----------------------------------------------------------------------
-# 17. Duplicate slug and IntegrityError handled safely.
-# ----------------------------------------------------------------------
-class TestSlugAndIntegrity(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.actor = self.create_user("actor@example.com")
-        self.org = self.create_org(self.owner, slug="existing-slug")
-        self.create_org_membership(self.org, self.actor, role="admin")
-
-    def test_duplicate_org_slug_rejected(self):
-        with self.assertRaises(ValidationError):
-            services.create_organization(
-                owner=self.owner, name="Dup", slug="existing-slug"
-            )
-
-    def test_duplicate_workspace_slug_in_same_org_rejected(self):
-        workspace = self.create_workspace(self.org, self.owner, slug="ws-slug")
-        with self.assertRaises(ValidationError):
-            services.create_workspace(
-                organization=self.org,
-                actor=self.owner,
-                name="Dup WS",
-                slug="ws-slug",
-            )
-
-    def test_update_organization_duplicate_slug_rejected(self):
-        other_org = self.create_org(self.owner, slug="other-slug")
-        with self.assertRaises(ValidationError):
-            services.update_organization(
-                organization=other_org, actor=self.owner, slug="existing-slug"
-            )
-
-    def test_org_membership_integrity_error_handled(self):
-        # Force an IntegrityError by creating a duplicate directly, then
-        # verify the service catches it via select_for_update path.
-        # This test verifies the exception wrapping works.
-        self.create_org_membership(self.org, self.owner, role="admin", is_active=False)
-        with self.assertRaises(services.OrganizationMembershipError):
-            services.reactivate_organization_membership(
-                organization=self.org, actor=self.owner, user_id=self.owner.id
-            )
-
-
-# ----------------------------------------------------------------------
-# 18. Workspace admin MUST have active Organization Membership (Issue 1).
-# ----------------------------------------------------------------------
-class TestWorkspaceAdminRequiresOrgMembership(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.ws_admin = self.create_user("wsadmin@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.ws_admin, role="member", is_active=True)
-        self.workspace = self.create_workspace(self.org, self.owner)
-        self.create_ws_membership(self.workspace, self.ws_admin, role="admin", is_active=True)
-
-    def test_ws_admin_with_inactive_org_membership_denied_management(self):
-        services.deactivate_organization_membership(
-            organization=self.org, actor=self.owner, user_id=self.ws_admin.id
+    def test_ws_admin_can_change_workspace_member_role(self):
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_role",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                    "user_id": self.viewer.id,
+                },
+            ),
+            {"role": "admin"},
         )
-        self.assertFalse(services.can_manage_workspace(self.ws_admin, self.workspace))
-        self.assertFalse(services.can_manage_workspace_memberships(self.ws_admin, self.workspace))
-        with self.assertRaises(PermissionDenied):
-            services.update_workspace(
-                workspace=self.workspace, actor=self.ws_admin, name="Hacked"
-            )
-
-    def test_ws_admin_with_inactive_org_membership_denied_content(self):
-        services.deactivate_organization_membership(
-            organization=self.org, actor=self.owner, user_id=self.ws_admin.id
+        self.assertEqual(response.status_code, 302)
+        ws_mem = WorkspaceMembership.objects.get(
+            workspace=self.ws, user=self.viewer
         )
-        self.assertFalse(services.can_access_workspace_content(self.ws_admin, self.workspace))
-        self.assertFalse(services.can_write_workspace_content(self.ws_admin, self.workspace))
+        self.assertEqual(ws_mem.role, "admin")
 
-    def test_owner_exempt_from_org_membership_for_management(self):
-        # Owner has no OrganizationMembership row but can still manage.
-        self.assertTrue(services.can_manage_workspace(self.owner, self.workspace))
-        self.assertTrue(services.can_manage_workspace_metadata(self.owner, self.workspace))
-        self.assertTrue(services.can_manage_workspace_memberships(self.owner, self.workspace))
-
-
-# ----------------------------------------------------------------------
-# 19. Separate management capabilities (Issue 2).
-# ----------------------------------------------------------------------
-class TestSeparateManagementCapabilities(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.org_admin = self.create_user("orgadmin@example.com")
-        self.ws_admin = self.create_user("wsadmin@example.com")
-        self.member = self.create_user("member@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.org_admin, role="admin")
-        self.create_org_membership(self.org, self.ws_admin, role="member")
-        self.create_org_membership(self.org, self.member, role="member")
-        self.workspace = self.create_workspace(self.org, self.owner)
-        self.create_ws_membership(self.workspace, self.ws_admin, role="admin")
-        self.create_ws_membership(self.workspace, self.member, role="member")
-
-    def test_owner_can_manage_metadata_and_memberships(self):
-        self.assertTrue(services.can_manage_workspace_metadata(self.owner, self.workspace))
-        self.assertTrue(services.can_manage_workspace_memberships(self.owner, self.workspace))
-
-    def test_org_admin_can_manage_metadata_and_memberships(self):
-        self.assertTrue(services.can_manage_workspace_metadata(self.org_admin, self.workspace))
-        self.assertTrue(services.can_manage_workspace_memberships(self.org_admin, self.workspace))
-
-    def test_ws_admin_can_manage_memberships_but_not_metadata(self):
-        self.assertFalse(services.can_manage_workspace_metadata(self.ws_admin, self.workspace))
-        self.assertTrue(services.can_manage_workspace_memberships(self.ws_admin, self.workspace))
-
-    def test_ws_admin_cannot_update_workspace_metadata(self):
-        with self.assertRaises(PermissionDenied):
-            services.update_workspace(
-                workspace=self.workspace, actor=self.ws_admin, name="Renamed"
+    def test_ws_admin_can_deactivate_workspace_member(self):
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_deactivate",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                    "user_id": self.viewer.id,
+                },
             )
-
-    def test_member_cannot_manage_metadata_or_memberships(self):
-        self.assertFalse(services.can_manage_workspace_metadata(self.member, self.workspace))
-        self.assertFalse(services.can_manage_workspace_memberships(self.member, self.workspace))
-
-
-# ----------------------------------------------------------------------
-# 20. Organization viewer must not gain write access (Issue 3).
-# ----------------------------------------------------------------------
-class TestEffectiveRoleCapping(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.org = self.create_org(self.owner)
-        self.workspace = self.create_workspace(self.org, self.owner)
-
-    def test_org_viewer_plus_workspace_member_no_write(self):
-        viewer = self.create_user("oviewer@example.com")
-        self.create_org_membership(self.org, viewer, role="viewer")
-        self.create_ws_membership(self.workspace, viewer, role="member")
-        self.assertTrue(services.can_access_workspace_content(viewer, self.workspace))
-        self.assertFalse(services.can_write_workspace_content(viewer, self.workspace))
-
-    def test_org_viewer_plus_workspace_admin_no_write(self):
-        viewer = self.create_user("oviewer2@example.com")
-        self.create_org_membership(self.org, viewer, role="viewer")
-        self.create_ws_membership(self.workspace, viewer, role="admin")
-        self.assertTrue(services.can_access_workspace_content(viewer, self.workspace))
-        self.assertFalse(services.can_write_workspace_content(viewer, self.workspace))
-
-    def test_org_member_plus_workspace_viewer_no_write(self):
-        member = self.create_user("omember@example.com")
-        self.create_org_membership(self.org, member, role="member")
-        self.create_ws_membership(self.workspace, member, role="viewer")
-        self.assertTrue(services.can_access_workspace_content(member, self.workspace))
-        self.assertFalse(services.can_write_workspace_content(member, self.workspace))
-
-    def test_org_member_plus_workspace_member_write_ok(self):
-        member = self.create_user("omember2@example.com")
-        self.create_org_membership(self.org, member, role="member")
-        self.create_ws_membership(self.workspace, member, role="member")
-        self.assertTrue(services.can_access_workspace_content(member, self.workspace))
-        self.assertTrue(services.can_write_workspace_content(member, self.workspace))
-
-
-# ----------------------------------------------------------------------
-# 21. Authorized workspace lookups separate management vs content (Issue 4).
-# ----------------------------------------------------------------------
-class TestAuthorizedWorkspaceLookups(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.org_admin = self.create_user("orgadmin@example.com")
-        self.ws_admin = self.create_user("wsadmin@example.com")
-        self.member = self.create_user("member@example.com")
-        self.org = self.create_org(self.owner, slug="test-org")
-        self.create_org_membership(self.org, self.org_admin, role="admin")
-        self.create_org_membership(self.org, self.ws_admin, role="member")
-        self.create_org_membership(self.org, self.member, role="member")
-        self.workspace = self.create_workspace(self.org, self.owner, slug="test-ws")
-        self.create_ws_membership(self.workspace, self.ws_admin, role="admin")
-        self.create_ws_membership(self.workspace, self.member, role="member")
-
-    def test_owner_can_resolve_workspace_for_management_without_ws_membership(self):
-        # Owner has no WorkspaceMembership but can resolve for management.
-        ws = services.get_authorized_workspace(
-            user=self.owner,
-            org_slug="test-org",
-            workspace_slug="test-ws",
-            purpose="management",
         )
-        self.assertEqual(ws, self.workspace)
-
-    def test_org_admin_can_resolve_workspace_for_management_without_ws_membership(self):
-        ws = services.get_authorized_workspace(
-            user=self.org_admin,
-            org_slug="test-org",
-            workspace_slug="test-ws",
-            purpose="management",
+        self.assertEqual(response.status_code, 302)
+        ws_mem = WorkspaceMembership.objects.get(
+            workspace=self.ws, user=self.viewer
         )
-        self.assertEqual(ws, self.workspace)
+        self.assertFalse(ws_mem.is_active)
 
-    def test_ws_admin_can_resolve_workspace_for_membership_management(self):
-        ws = services.get_authorized_workspace(
-            user=self.ws_admin,
-            org_slug="test-org",
-            workspace_slug="test-ws",
-            purpose="management",
+    def test_ws_admin_can_reactivate_workspace_member(self):
+        ws_mem = WorkspaceMembership.objects.get(
+            workspace=self.ws, user=self.viewer
         )
-        self.assertEqual(ws, self.workspace)
+        ws_mem.is_active = False
+        ws_mem.save()
 
-    def test_member_cannot_resolve_workspace_for_management(self):
-        with self.assertRaises(PermissionDenied):
-            services.get_authorized_workspace(
-                user=self.member,
-                org_slug="test-org",
-                workspace_slug="test-ws",
-                purpose="management",
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_reactivate",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                    "user_id": self.viewer.id,
+                },
             )
-
-    def test_content_lookup_requires_full_policy(self):
-        # Member with both memberships can resolve for content.
-        ws = services.get_authorized_workspace(
-            user=self.member,
-            org_slug="test-org",
-            workspace_slug="test-ws",
-            purpose="content",
         )
-        self.assertEqual(ws, self.workspace)
+        self.assertEqual(response.status_code, 302)
+        ws_mem.refresh_from_db()
+        self.assertTrue(ws_mem.is_active)
 
-    def test_org_admin_cannot_resolve_workspace_for_content_without_ws_membership(self):
-        # Org admin has no WorkspaceMembership → content lookup denied.
-        with self.assertRaises(PermissionDenied):
-            services.get_authorized_workspace(
-                user=self.org_admin,
-                org_slug="test-org",
-                workspace_slug="test-ws",
-                purpose="content",
-            )
-
-    def test_cross_tenant_lookup_does_not_expose_existence(self):
-        other_owner = self.create_user("other@example.com")
-        other_org = self.create_org(other_owner, slug="other-org")
-        other_ws = self.create_workspace(other_org, other_owner, slug="other-ws")
-        with self.assertRaises(PermissionDenied):
-            services.get_authorized_workspace(
-                user=self.member,
-                org_slug="other-org",
-                workspace_slug="other-ws",
-                purpose="management",
-            )
-        with self.assertRaises(PermissionDenied):
-            services.get_authorized_workspace(
-                user=self.member,
-                org_slug="other-org",
-                workspace_slug="other-ws",
-                purpose="content",
-            )
-
-
-# ----------------------------------------------------------------------
-# 22. Validate required_role (Issue 5).
-# ----------------------------------------------------------------------
-class TestValidateRequiredRole(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.org = self.create_org(self.owner, slug="test-org")
-
-    def test_unknown_required_role_raises_validation_error(self):
-        with self.assertRaises(ValidationError):
-            services.get_authorized_organization(
-                user=self.owner, org_slug="test-org", required_role="superadmin"
-            )
-        with self.assertRaises(ValidationError):
-            services.get_authorized_workspace(
-                user=self.owner,
-                org_slug="test-org",
-                workspace_slug="test-ws",
-                required_role="superadmin",
-                purpose="content",
-            )
-
-    def test_invalid_purpose_raises_validation_error(self):
-        with self.assertRaises(ValidationError):
-            services.get_authorized_workspace(
-                user=self.owner,
-                org_slug="test-org",
-                workspace_slug="test-ws",
-                purpose="invalid",
-            )
-
-
-# ----------------------------------------------------------------------
-# 23. Owner workspace membership (Issue 6).
-# ----------------------------------------------------------------------
-class TestOwnerWorkspaceMembership(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.admin = self.create_user("admin@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.admin, role="admin")
-        self.workspace = self.create_workspace(self.org, self.owner)
-
-    def test_owner_can_be_added_as_workspace_member_without_org_membership(self):
-        # Owner has no OrganizationMembership row.
-        ms = services.add_workspace_member(
-            workspace=self.workspace,
-            actor=self.owner,
-            user_email=self.owner.email,
-            role="admin",
+    def test_ws_admin_cannot_manage_other_org_workspace_memberships(self):
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_add",
+                kwargs={
+                    "org_slug": self.other_org.slug,
+                    "workspace_slug": self.other_ws.slug,
+                },
+            ),
+            {"email": "someuser@example.com", "role": "member"},
         )
-        self.assertEqual(ms.user, self.owner)
-        self.assertEqual(ms.role, "admin")
+        self.assertEqual(response.status_code, 403)
 
-    def test_owner_can_be_reactivated_as_workspace_member(self):
-        ms = WorkspaceMembership.objects.create(
-            workspace=self.workspace,
-            user=self.owner,
-            role="admin",
-            is_active=False,
+    def test_ws_admin_cannot_change_organization_membership(self):
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_role",
+                kwargs={"org_slug": self.org.slug, "user_id": self.viewer.id},
+            ),
+            {"role": "admin"},
         )
-        restored = services.reactivate_workspace_membership(
-            workspace=self.workspace, actor=self.owner, user_id=self.owner.id
+        self.assertEqual(response.status_code, 403)
+
+    def test_ws_admin_cannot_add_member_without_org_membership(self):
+        new_user = User.objects.create_user(
+            email="noorg@example.com",
+            password="TestPass123!",
         )
-        self.assertTrue(restored.is_active)
+        new_user.is_active = True
+        new_user.is_verified = True
+        new_user.save()
 
-
-# ----------------------------------------------------------------------
-# 24. Active user enforcement on access helpers (Issue 7).
-# ----------------------------------------------------------------------
-class TestActiveUserEnforcement(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.inactive_user = self.create_user("inactive@example.com", is_active=False)
-        self.org = self.create_org(self.owner)
-        self.workspace = self.create_workspace(self.org, self.owner)
-
-    def test_inactive_user_cannot_manage_organization(self):
-        self.assertFalse(services.can_manage_organization(self.inactive_user, self.org))
-
-    def test_inactive_user_cannot_manage_workspace(self):
-        self.assertFalse(services.can_manage_workspace(self.inactive_user, self.workspace))
-
-    def test_inactive_user_cannot_access_workspace_content(self):
-        self.assertFalse(services.can_access_workspace_content(self.inactive_user, self.workspace))
-
-    def test_inactive_user_cannot_write_workspace_content(self):
-        self.assertFalse(services.can_write_workspace_content(self.inactive_user, self.workspace))
-
-    def test_inactive_user_denied_authorized_lookup(self):
-        with self.assertRaises(PermissionDenied):
-            services.get_authorized_organization(
-                user=self.inactive_user, org_slug=self.org.slug
-            )
-        with self.assertRaises(PermissionDenied):
-            services.get_authorized_workspace(
-                user=self.inactive_user,
-                org_slug=self.org.slug,
-                workspace_slug=self.workspace.slug,
-                purpose="content",
-            )
-
-
-# ----------------------------------------------------------------------
-# 25. Last admin safety with transaction (Issue 8).
-# ----------------------------------------------------------------------
-class TestLastAdminSafety(OrganizationsServiceTestCase):
-    def setUp(self):
-        self.owner = self.create_user("owner@example.com")
-        self.admin1 = self.create_user("admin1@example.com")
-        self.admin2 = self.create_user("admin2@example.com")
-        self.member = self.create_user("member@example.com")
-        self.org = self.create_org(self.owner)
-        self.create_org_membership(self.org, self.admin1, role="admin")
-        self.create_org_membership(self.org, self.admin2, role="admin")
-        self.create_org_membership(self.org, self.member, role="member")
-        self.workspace = self.create_workspace(self.org, self.owner)
-        self.create_ws_membership(self.workspace, self.admin1, role="admin")
-        self.create_ws_membership(self.workspace, self.admin2, role="admin")
-        self.create_ws_membership(self.workspace, self.member, role="member")
-
-    def test_cannot_remove_last_active_ws_admin(self):
-        # Deactivate admin2 first, leaving only admin1.
-        services.deactivate_workspace_membership(
-            workspace=self.workspace, actor=self.owner, user_id=self.admin2.id
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_add",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+            {"email": "noorg@example.com", "role": "member"},
         )
-        with self.assertRaises(services.WorkspaceMembershipError):
-            services.remove_workspace_member(
-                workspace=self.workspace, actor=self.owner, user_id=self.admin1.id
-            )
-
-    def test_cannot_deactivate_last_active_ws_admin(self):
-        services.deactivate_workspace_membership(
-            workspace=self.workspace, actor=self.owner, user_id=self.admin2.id
-        )
-        with self.assertRaises(services.WorkspaceMembershipError):
-            services.deactivate_workspace_membership(
-                workspace=self.workspace, actor=self.owner, user_id=self.admin1.id
-            )
-
-    def test_cannot_demote_last_active_ws_admin(self):
-        services.deactivate_workspace_membership(
-            workspace=self.workspace, actor=self.owner, user_id=self.admin2.id
-        )
-        with self.assertRaises(services.WorkspaceMembershipError):
-            services.change_workspace_membership_role(
-                workspace=self.workspace,
-                actor=self.owner,
-                user_id=self.admin1.id,
-                new_role="member",
-            )
-
-    def test_can_remove_ws_admin_when_another_admin_exists(self):
-        services.remove_workspace_member(
-            workspace=self.workspace, actor=self.owner, user_id=self.admin1.id
-        )
+        self.assertEqual(response.status_code, 302)
         self.assertFalse(
             WorkspaceMembership.objects.filter(
-                workspace=self.workspace, user=self.admin1
+                workspace=self.ws, user=new_user
             ).exists()
         )
-        # admin2 is still the last active admin and cannot be removed.
-        with self.assertRaises(services.WorkspaceMembershipError):
-            services.remove_workspace_member(
-                workspace=self.workspace, actor=self.owner, user_id=self.admin2.id
-            )
 
-    def test_self_promotion_to_admin_blocked(self):
-        with self.assertRaises(PermissionDenied):
-            services.change_workspace_membership_role(
-                workspace=self.workspace,
-                actor=self.member,
-                user_id=self.member.id,
-                new_role="admin",
+    def test_csrf_required_for_ws_admin_add(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.member)
+        response = csrf_client.post(
+            reverse(
+                "organizations:workspace_membership_add",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                },
+            ),
+            {"email": "newmember@example.com", "role": "member"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_csrf_required_for_ws_admin_role(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.member)
+        response = csrf_client.post(
+            reverse(
+                "organizations:workspace_membership_role",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                    "user_id": self.viewer.id,
+                },
+            ),
+            {"role": "admin"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+
+class OwnerProtectionTests(BaseOrgTestCase):
+    def test_owner_cannot_change_owner_role(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_role",
+                kwargs={"org_slug": self.org.slug, "user_id": self.owner.id},
+            ),
+            {"role": "viewer"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.owner, self.owner)
+
+    def test_owner_cannot_deactivate_self(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "organizations:org_membership_deactivate",
+                kwargs={"org_slug": self.org.slug, "user_id": self.owner.id},
             )
+        )
+        self.assertEqual(response.status_code, 302)
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.owner, self.owner)
+
+    def test_csrf_required_for_org_membership_deactivate(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        response = csrf_client.post(
+            reverse(
+                "organizations:org_membership_deactivate",
+                kwargs={"org_slug": self.org.slug, "user_id": self.member.id},
+            ),
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_csrf_required_for_org_membership_reactivate(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        response = csrf_client.post(
+            reverse(
+                "organizations:org_membership_reactivate",
+                kwargs={"org_slug": self.org.slug, "user_id": self.member.id},
+            ),
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_csrf_required_for_ws_membership_deactivate(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.member)
+        response = csrf_client.post(
+            reverse(
+                "organizations:workspace_membership_deactivate",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                    "user_id": self.viewer.id,
+                },
+            ),
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_csrf_required_for_ws_membership_reactivate(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.member)
+        response = csrf_client.post(
+            reverse(
+                "organizations:workspace_membership_reactivate",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                    "user_id": self.viewer.id,
+                },
+            ),
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_ws_admin_cannot_deactivate_organization_owner(self):
+        ws_mem = WorkspaceMembership.objects.get(
+            workspace=self.ws, user=self.owner
+        )
+        ws_mem.role = "admin"
+        ws_mem.save()
+
+        self.client.force_login(self.member)
+        response = self.client.post(
+            reverse(
+                "organizations:workspace_membership_deactivate",
+                kwargs={
+                    "org_slug": self.org.slug,
+                    "workspace_slug": self.ws.slug,
+                    "user_id": self.owner.id,
+                },
+            )
+        )
+        self.assertEqual(response.status_code, 403)  # Workspace Admin cannot deactivate org owner
+        ws_mem.refresh_from_db()
+        self.assertTrue(ws_mem.is_active)

@@ -50,6 +50,26 @@
                             </div>
 
                             <div class="mb-4">
+                                <label for="{{ form.organization_name.id_for_label }}" class="form-label">
+                                    {% translate 'Organization Name' %}
+                                </label>
+                                <input
+                                    type="text"
+                                    name="{{ form.organization_name.name }}"
+                                    id="{{ form.organization_name.id_for_label }}"
+                                    class="form-control{% if form.organization_name.errors %} is-invalid{% endif %}"
+                                    value="{{ form.organization_name.value|default:'' }}"
+                                    placeholder="{% translate 'Enter your organization name' %}"
+                                    required
+                                >
+                                {% if form.organization_name.errors %}
+                                    <div class="invalid-feedback">
+                                        {{ form.organization_name.errors }}
+                                    </div>
+                                {% endif %}
+                            </div>
+
+                            <div class="mb-4">
                                 <label for="{{ form.password1.id_for_label }}" class="form-label">
                                     {% translate 'Password' %}
                                 </label>
