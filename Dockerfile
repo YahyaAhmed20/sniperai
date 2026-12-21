@@ -36,8 +36,7 @@ RUN groupadd -r appuser && useradd -r -g appuser -d /app -s /bin/sh appuser \
 USER appuser
 
 # Entrypoint waits for Postgres/Redis, collects static, then execs the CMD.
-COPY docker-entrypoint.sh /docker-entrypoint.sh
-RUN chmod +x /docker-entrypoint.sh
+COPY --chmod=755 docker-entrypoint.sh /docker-entrypoint.sh
 
 EXPOSE 8000
 
