@@ -324,12 +324,16 @@ class GroqLLMProvider:
         if not isinstance(content, str) or not content.strip():
             logger.error(
                 "Groq LLM response validation failed | failure_category=empty_or_non_string_content | "
-                "choices_count=%s | content_is_none=%s | content_type=%s | "
-                "content_is_empty=%s",
+                "choices_count=%s | content_is_none=%s | content_type=%s | content_is_empty=%s | "
+                "finish_reason=%s | tool_calls_count=%s | refusal_is_none=%s | response_model=%s",
                 len(choices),
                 content is None,
                 type(content).__name__,
                 (content is not None) and not content.strip(),
+                getattr(choice, "finish_reason", None),
+                len(getattr(message, "tool_calls", []) or []),
+                getattr(message, "refusal", None) is None,
+                getattr(response, "model", None),
             )
             raise LLMResponseError(
                 "Groq LLM provider returned an empty or non-string response."

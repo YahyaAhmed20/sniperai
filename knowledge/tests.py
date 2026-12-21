@@ -5577,7 +5577,10 @@ class TestGroqLLMValidationDiagnostics(SimpleTestCase):
         if message is None:
             mock_message = MagicMock()
             mock_message.content = content
+            mock_message.finish_reason = "stop"
             mock_message.tool_calls = []
+            mock_message.refusal = None
+            mock_choice.finish_reason = "stop"
             mock_choice.message = mock_message
         else:
             mock_choice.message = message
@@ -5773,6 +5776,118 @@ class TestGroqLLMValidationDiagnostics(SimpleTestCase):
                 self.assertEqual(result.content, "Valid answer text.")
                 self.assertEqual(result.model, "fake-model")
                 self.assertEqual(result.provider_id, "groq")
+
+    def test_groq_validation_empty_content_with_finish_reason_logged(self):
+        """Empty content with finish_reason and tool_calls is logged safely."""
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": "sk-test1234567890abcdef"}):
+            with patch("knowledge.embeddings.llm.OpenAI") as mock_openai:
+                mock_client = MagicMock()
+                mock_openai.return_value = mock_client
+                provider = GroqLLMProvider()
+
+                mock_response = self._make_mock_response(model="fake-model")
+                mock_choice = self._make_mock_choice(content="")
+                mock_choice.finish_reason = "stop"
+                mock_choice.message.tool_calls = [
+                    {"function": {"name": "search_knowledge_base", "arguments": "{}"}}
+                ]
+                mock_response.choices = [mock_choice]
+                mock_client.chat.completions.create.return_value = mock_response
+
+                with patch("knowledge.embeddings.llm.logger") as mock_logger:
+                    with self.assertRaises(LLMResponseError):
+                        provider.generate(
+                            system_prompt="system",
+                            user_prompt="user",
+                        )
+
+                mock_logger.error.assert_called_once()
+                message = self._render_log_message(mock_logger)
+                self.assertIn("failure_category=empty_or_non_string_content", message)
+                self.assertIn("content_is_empty=True", message)
+                self.assertIn("finish_reason=stop", message)
+                self.assertIn("tool_calls_count=1", message)
+                self.assertIn("refusal_is_none=True", message)
+                self.assertIn("response_model=fake-model", message)
+                self.assertNotIn("sk-test1234567890abcdef", message)
+                self.assertNotIn("user_prompt", message)
+                self.assertNotIn("system_prompt", message)
+
+    def test_groq_validation_empty_content_with_refusal_logged(self):
+        """Empty content with refusal present is logged safely."""
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": "sk-test1234567890abcdef"}):
+            with patch("knowledge.embeddings.llm.OpenAI") as mock_openai:
+                mock_client = MagicMock()
+                mock_openai.return_value = mock_client
+                provider = GroqLLMProvider()
+
+                mock_response = self._make_mock_response(model="fake-model")
+                mock_choice = self._make_mock_choice(content="")
+                mock_choice.finish_reason = "content_filter"
+                mock_message = mock_choice.message
+                mock_message.refusal = "I cannot answer this."
+                mock_response.choices = [mock_choice]
+                mock_client.chat.completions.create.return_value = mock_response
+
+                with patch("knowledge.embeddings.llm.logger") as mock_logger:
+                    with self.assertRaises(LLMResponseError):
+                        provider.generate(
+                            system_prompt="system",
+                            user_prompt="user",
+                        )
+
+                mock_logger.error.assert_called_once()
+                message = self._render_log_message(mock_logger)
+                self.assertIn("finish_reason=content_filter", message)
+                self.assertIn("tool_calls_count=0", message)
+                self.assertIn("refusal_is_none=False", message)
+                self.assertNotIn("sk-test1234567890abcdef", message)
+                self.assertNotIn("I cannot answer this.", message)
+
+    def test_groq_validation_empty_content_all_fields_none_logged(self):
+        """Empty content with all optional fields None is logged safely."""
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": "sk-test1234567890abcdef"}):
+            with patch("knowledge.embeddings.llm.OpenAI") as mock_openai:
+                mock_client = MagicMock()
+                mock_openai.return_value = mock_client
+                provider = GroqLLMProvider()
+
+                mock_response = MagicMock()
+                mock_response.model = None
+                mock_choice = MagicMock()
+                mock_choice.finish_reason = None
+                mock_message = MagicMock()
+                mock_message.content = ""
+                mock_message.finish_reason = None
+                mock_message.tool_calls = None
+                mock_message.refusal = None
+                mock_choice.message = mock_message
+                mock_response.choices = [mock_choice]
+                mock_client.chat.completions.create.return_value = mock_response
+
+                with patch("knowledge.embeddings.llm.logger") as mock_logger:
+                    with self.assertRaises(LLMResponseError):
+                        provider.generate(
+                            system_prompt="system",
+                            user_prompt="user",
+                        )
+
+                mock_logger.error.assert_called_once()
+                message = self._render_log_message(mock_logger)
+                self.assertIn("finish_reason=None", message)
+                self.assertIn("tool_calls_count=0", message)
+                self.assertIn("refusal_is_none=True", message)
+                self.assertIn("response_model=None", message)
+                self.assertNotIn("sk-test1234567890abcdef", message)
 
 
 # ----------------------------------------------------------------------
