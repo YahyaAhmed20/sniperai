@@ -16,6 +16,7 @@ Key design decisions:
 from __future__ import annotations
 
 import json
+import logging
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -51,6 +52,8 @@ from organizations.services import (
     can_write_workspace_content,
     workspace_content_queryset,
 )
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Configuration constants
@@ -232,6 +235,7 @@ def run_agent(
                 query_text=query_text,
                 tool_call_summaries=tool_call_summaries,
                 iteration=iterations_used,
+                execution_id=execution.pk,
             )
 
             # Check if the LLM produced a final answer (no tool call)
@@ -390,6 +394,7 @@ def _ask_llm(
     query_text: str,
     tool_call_summaries: List[Dict[str, Any]],
     iteration: int,
+    execution_id: int | None = None,
 ) -> LLMResponse:
     """Ask the LLM provider for the next response or tool call."""
     system_prompt = _build_agent_system_prompt()
@@ -404,6 +409,19 @@ def _ask_llm(
             user_prompt=user_prompt,
         )
     except Exception as exc:
+        # Log safe diagnostic information before wrapping, so operators can
+        # identify provider failures from Railway logs without exposing secrets.
+        # Never log str(exc) — it may contain API keys, headers, or URLs.
+        status_code = getattr(exc, "status_code", None)
+        logger.error(
+            "LLM provider generate() failed",
+            extra={
+                "provider": llm_provider.provider_id,
+                "exception_class": type(exc).__name__,
+                "status_code": status_code,
+                "execution_id": execution_id,
+            },
+        )
         raise AgentExecutionError(
             "LLM provider failed during agent run."
         ) from exc

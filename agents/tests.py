@@ -1067,3 +1067,76 @@ class TestAgentAPI(AgentServiceTestCase):
         # Assert the factory-selected providers were actually used.
         mock_embed_query.assert_called_once()
         mock_generate.assert_called_once()
+
+    # ------------------------------------------------------------------
+    # Diagnostic logging tests (no real API calls)
+    # ------------------------------------------------------------------
+
+    def test_agent_run_llm_failure_logs_safe_diagnostics(self):
+        """LLM provider failure logs provider, exception class, status code,
+        and execution ID — but never the exception message or secrets."""
+        self._login(self.owner)
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+
+        class _FailingLLMProvider:
+            provider_id = "groq"
+            model_id = "fake-groq"
+
+            def generate(self, *, system_prompt, user_prompt):
+                exc = RuntimeError("sk-1234567890abcdef secret-key")
+                exc.status_code = 401
+                raise exc
+
+        with patch("agents.services.logger") as mock_logger:
+            result = services.run_agent(
+                conversation=self.conversation,
+                actor=self.owner,
+                query_text="Hello",
+                embedding_provider=emb_provider,
+                llm_provider=_FailingLLMProvider(),
+                max_iterations=1,
+            )
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.error_category, "execution_failed")
+        self.assertEqual(result.error_message, "Agent execution failed.")
+
+        # Logger must have been called with safe diagnostic fields.
+        mock_logger.error.assert_called_once()
+        _, kwargs = mock_logger.error.call_args
+        extra = kwargs.get("extra", {})
+        self.assertEqual(extra.get("provider"), "groq")
+        self.assertEqual(extra.get("exception_class"), "RuntimeError")
+        self.assertEqual(extra.get("status_code"), 401)
+        self.assertEqual(extra.get("execution_id"), result.execution_id)
+        # Exception message (containing a fake secret) must NOT appear in extra.
+        self.assertNotIn("sk-1234567890abcdef", str(extra))
+        self.assertNotIn("secret-key", str(extra))
+
+    def test_agent_run_llm_failure_preserves_generic_user_error(self):
+        """User-facing error stays generic even when provider raises.
+
+        run_agent() catches AgentExecutionError internally and returns a
+        failed AgentRunResult — it does not re-raise.
+        """
+        self._login(self.owner)
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+
+        class _FailingLLMProvider:
+            provider_id = "openai"
+            model_id = "fake-openai"
+
+            def generate(self, *, system_prompt, user_prompt):
+                raise Exception("boom")
+
+        result = services.run_agent(
+            conversation=self.conversation,
+            actor=self.owner,
+            query_text="Hello",
+            embedding_provider=emb_provider,
+            llm_provider=_FailingLLMProvider(),
+            max_iterations=1,
+        )
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.error_category, "execution_failed")
+        self.assertEqual(result.error_message, "Agent execution failed.")
+        self.assertEqual(result.final_answer, "")
