@@ -1100,17 +1100,19 @@ class TestAgentAPI(AgentServiceTestCase):
         self.assertEqual(result.error_category, "execution_failed")
         self.assertEqual(result.error_message, "Agent execution failed.")
 
-        # Logger must have been called with safe diagnostic fields.
+        # Logger must have been called with safe diagnostic fields in the
+        # rendered message (not just in `extra`).
         mock_logger.error.assert_called_once()
-        _, kwargs = mock_logger.error.call_args
-        extra = kwargs.get("extra", {})
-        self.assertEqual(extra.get("provider"), "groq")
-        self.assertEqual(extra.get("exception_class"), "RuntimeError")
-        self.assertEqual(extra.get("status_code"), 401)
-        self.assertEqual(extra.get("execution_id"), result.execution_id)
-        # Exception message (containing a fake secret) must NOT appear in extra.
-        self.assertNotIn("sk-1234567890abcdef", str(extra))
-        self.assertNotIn("secret-key", str(extra))
+        args, kwargs = mock_logger.error.call_args
+        message = args[0]
+        # All four safe fields must appear in the log message.
+        self.assertIn("provider=groq", message)
+        self.assertIn("exception_class=RuntimeError", message)
+        self.assertIn("status_code=401", message)
+        self.assertIn(f"execution_id={result.execution_id}", message)
+        # Exception message (containing a fake secret) must NOT appear.
+        self.assertNotIn("sk-1234567890abcdef", message)
+        self.assertNotIn("secret-key", message)
 
     def test_agent_run_llm_failure_preserves_generic_user_error(self):
         """User-facing error stays generic even when provider raises.

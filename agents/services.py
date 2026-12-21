@@ -414,13 +414,11 @@ def _ask_llm(
         # Never log str(exc) — it may contain API keys, headers, or URLs.
         status_code = getattr(exc, "status_code", None)
         logger.error(
-            "LLM provider generate() failed",
-            extra={
-                "provider": llm_provider.provider_id,
-                "exception_class": type(exc).__name__,
-                "status_code": status_code,
-                "execution_id": execution_id,
-            },
+            "LLM provider generate() failed | provider=%s | exception_class=%s | status_code=%s | execution_id=%s",
+            llm_provider.provider_id,
+            type(exc).__name__,
+            status_code,
+            execution_id,
         )
         raise AgentExecutionError(
             "LLM provider failed during agent run."
