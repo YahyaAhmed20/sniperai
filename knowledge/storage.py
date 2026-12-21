@@ -56,6 +56,8 @@ class CloudinaryRawStorage(RawMediaCloudinaryStorage):
             resource_type=self._get_resource_type(name),
             type="authenticated",
             sign_url=True,
+            force_version=False,
+
         )
         return url
 
