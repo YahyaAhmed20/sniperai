@@ -22,7 +22,7 @@ from unittest.mock import MagicMock, patch
 
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import Client, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.core.exceptions import ValidationError, PermissionDenied
 from django.db import IntegrityError, transaction
 
@@ -36,7 +36,7 @@ from knowledge.rag.service import rag_answer, RAGResult
 from knowledge.rag.exceptions import RAGInputError
 from knowledge.rag.context import ContextBuilder
 from knowledge.rag.providers import LLMProvider, LLMResponse
-from knowledge.embeddings.llm import OpenAILLMProvider
+from knowledge.embeddings.llm import GroqLLMProvider, OpenAILLMProvider
 from knowledge.rag.exceptions import LLMProviderConfigurationError, LLMResponseError
 from knowledge.extraction import (
     extract_document,
@@ -5546,6 +5546,233 @@ class TestOpenAILLMProviderConfig(TestCase):
                         system_prompt="system",
                         user_prompt="user",
                     )
+
+
+# ----------------------------------------------------------------------
+# 13. Groq LLM provider validation diagnostics tests
+# ----------------------------------------------------------------------
+
+
+class TestGroqLLMValidationDiagnostics(SimpleTestCase):
+    """Tests for GroqLLMProvider._validate_response diagnostic logging.
+
+    Verifies that each validation failure category is diagnosed with safe
+    metadata (no response content, prompts, API keys, headers, or URLs),
+    and that valid responses still pass validation.
+    """
+
+    def _make_mock_response(self, *, choices=None, model="fake-model"):
+        """Build a mock SDK response object."""
+        mock_response = MagicMock()
+        mock_response.model = model
+        if choices is not None:
+            mock_response.choices = choices
+        else:
+            mock_response.choices = []
+        return mock_response
+
+    def _make_mock_choice(self, *, content="valid content", message=None):
+        """Build a mock choice object."""
+        mock_choice = MagicMock()
+        if message is None:
+            mock_message = MagicMock()
+            mock_message.content = content
+            mock_message.tool_calls = []
+            mock_choice.message = mock_message
+        else:
+            mock_choice.message = message
+        return mock_choice
+
+    def _render_log_message(self, mock_logger):
+        """Render the logged message with its format arguments substituted."""
+        args, kwargs = mock_logger.error.call_args
+        format_string = args[0]
+        format_args = args[1:] if len(args) > 1 else ()
+        return format_string % format_args
+
+    def test_groq_validation_null_content_logged_safely(self):
+        """Null content (Groq native tool_call case) is diagnosed safely."""
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": "sk-test1234567890abcdef"}):
+            with patch("knowledge.embeddings.llm.OpenAI") as mock_openai:
+                mock_client = MagicMock()
+                mock_openai.return_value = mock_client
+                provider = GroqLLMProvider()
+
+                # Simulate Groq returning content: null with native tool_calls.
+                mock_response = self._make_mock_response(model="fake-model")
+                mock_choice = self._make_mock_choice(content=None)
+                mock_choice.message.tool_calls = [
+                    {"function": {"name": "search_knowledge_base", "arguments": "{}"}}
+                ]
+                mock_response.choices = [mock_choice]
+                mock_client.chat.completions.create.return_value = mock_response
+
+                with patch("knowledge.embeddings.llm.logger") as mock_logger:
+                    with self.assertRaises(LLMResponseError):
+                        provider.generate(
+                            system_prompt="system",
+                            user_prompt="user",
+                        )
+
+                mock_logger.error.assert_called_once()
+                message = self._render_log_message(mock_logger)
+                # Safe metadata present in rendered message.
+                self.assertIn("failure_category=empty_or_non_string_content", message)
+                self.assertIn("content_is_none=True", message)
+                self.assertIn("content_type=NoneType", message)
+                self.assertIn("content_is_empty=False", message)
+                # No response content, prompts, or secrets.
+                self.assertNotIn("sk-test1234567890abcdef", message)
+                self.assertNotIn("user_prompt", message)
+                self.assertNotIn("system_prompt", message)
+
+    def test_groq_validation_empty_string_content_logged_safely(self):
+        """Empty string content is diagnosed safely."""
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": "sk-test1234567890abcdef"}):
+            with patch("knowledge.embeddings.llm.OpenAI") as mock_openai:
+                mock_client = MagicMock()
+                mock_openai.return_value = mock_client
+                provider = GroqLLMProvider()
+
+                mock_response = self._make_mock_response(model="fake-model")
+                mock_choice = self._make_mock_choice(content="")
+                mock_response.choices = [mock_choice]
+                mock_client.chat.completions.create.return_value = mock_response
+
+                with patch("knowledge.embeddings.llm.logger") as mock_logger:
+                    with self.assertRaises(LLMResponseError):
+                        provider.generate(
+                            system_prompt="system",
+                            user_prompt="user",
+                        )
+
+                mock_logger.error.assert_called_once()
+                message = self._render_log_message(mock_logger)
+                self.assertIn("failure_category=empty_or_non_string_content", message)
+                self.assertIn("content_is_none=False", message)
+                self.assertIn("content_type=str", message)
+                self.assertIn("content_is_empty=True", message)
+                self.assertNotIn("sk-test1234567890abcdef", message)
+
+    def test_groq_validation_missing_choices_logged_safely(self):
+        """Missing choices list is diagnosed safely."""
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": "sk-test1234567890abcdef"}):
+            with patch("knowledge.embeddings.llm.OpenAI") as mock_openai:
+                mock_client = MagicMock()
+                mock_openai.return_value = mock_client
+                provider = GroqLLMProvider()
+
+                mock_response = self._make_mock_response(model="fake-model")
+                mock_response.choices = []
+                mock_client.chat.completions.create.return_value = mock_response
+
+                with patch("knowledge.embeddings.llm.logger") as mock_logger:
+                    with self.assertRaises(LLMResponseError):
+                        provider.generate(
+                            system_prompt="system",
+                            user_prompt="user",
+                        )
+
+                mock_logger.error.assert_called_once()
+                message = self._render_log_message(mock_logger)
+                self.assertIn("failure_category=missing_or_empty_choices", message)
+                self.assertIn("choices_count=0", message)
+                self.assertNotIn("sk-test1234567890abcdef", message)
+
+    def test_groq_validation_missing_message_logged_safely(self):
+        """Missing message object is diagnosed safely."""
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": "sk-test1234567890abcdef"}):
+            with patch("knowledge.embeddings.llm.OpenAI") as mock_openai:
+                mock_client = MagicMock()
+                mock_openai.return_value = mock_client
+                provider = GroqLLMProvider()
+
+                mock_response = self._make_mock_response(model="fake-model")
+                mock_choice = MagicMock()
+                mock_choice.message = None
+                mock_response.choices = [mock_choice]
+                mock_client.chat.completions.create.return_value = mock_response
+
+                with patch("knowledge.embeddings.llm.logger") as mock_logger:
+                    with self.assertRaises(LLMResponseError):
+                        provider.generate(
+                            system_prompt="system",
+                            user_prompt="user",
+                        )
+
+                mock_logger.error.assert_called_once()
+                message = self._render_log_message(mock_logger)
+                self.assertIn("failure_category=missing_message", message)
+                self.assertIn("choices_count=1", message)
+                self.assertNotIn("sk-test1234567890abcdef", message)
+
+    def test_groq_validation_missing_model_logged_safely(self):
+        """Missing model identifier is diagnosed safely."""
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": "sk-test1234567890abcdef"}):
+            with patch("knowledge.embeddings.llm.OpenAI") as mock_openai:
+                mock_client = MagicMock()
+                mock_openai.return_value = mock_client
+                provider = GroqLLMProvider()
+
+                mock_response = MagicMock()
+                mock_response.model = None
+                mock_choice = self._make_mock_choice(content="valid content")
+                mock_response.choices = [mock_choice]
+                mock_client.chat.completions.create.return_value = mock_response
+
+                with patch("knowledge.embeddings.llm.logger") as mock_logger:
+                    with self.assertRaises(LLMResponseError):
+                        provider.generate(
+                            system_prompt="system",
+                            user_prompt="user",
+                        )
+
+                mock_logger.error.assert_called_once()
+                message = self._render_log_message(mock_logger)
+                self.assertIn("failure_category=missing_or_non_string_model", message)
+                self.assertIn("model_is_none=True", message)
+                self.assertIn("model_type=NoneType", message)
+                self.assertNotIn("sk-test1234567890abcdef", message)
+
+    def test_groq_validation_valid_response_passes(self):
+        """Valid text response passes validation without error."""
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": "sk-test1234567890abcdef"}):
+            with patch("knowledge.embeddings.llm.OpenAI") as mock_openai:
+                mock_client = MagicMock()
+                mock_openai.return_value = mock_client
+                provider = GroqLLMProvider()
+
+                mock_response = self._make_mock_response(model="fake-model")
+                mock_choice = self._make_mock_choice(content="Valid answer text.")
+                mock_response.choices = [mock_choice]
+                mock_client.chat.completions.create.return_value = mock_response
+
+                result = provider.generate(
+                    system_prompt="system",
+                    user_prompt="user",
+                )
+
+                self.assertEqual(result.content, "Valid answer text.")
+                self.assertEqual(result.model, "fake-model")
+                self.assertEqual(result.provider_id, "groq")
 
 
 # ----------------------------------------------------------------------

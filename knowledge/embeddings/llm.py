@@ -297,6 +297,13 @@ class GroqLLMProvider:
         """Validate the SDK response and return a typed LLMResponse."""
         choices = getattr(response, "choices", None)
         if not isinstance(choices, list) or len(choices) == 0:
+            logger.error(
+                "Groq LLM response validation failed | failure_category=missing_or_empty_choices | "
+                "choices_is_list=%s | choices_count=%s | choices_type=%s",
+                isinstance(choices, list),
+                len(choices) if isinstance(choices, list) else None,
+                type(choices).__name__,
+            )
             raise LLMResponseError(
                 "Groq LLM provider response is missing choices."
             )
@@ -304,18 +311,38 @@ class GroqLLMProvider:
         choice = choices[0]
         message = getattr(choice, "message", None)
         if message is None:
+            logger.error(
+                "Groq LLM response validation failed | failure_category=missing_message | "
+                "choices_count=%s",
+                len(choices),
+            )
             raise LLMResponseError(
                 "Groq LLM provider response choice is missing a message."
             )
 
         content = getattr(message, "content", None)
         if not isinstance(content, str) or not content.strip():
+            logger.error(
+                "Groq LLM response validation failed | failure_category=empty_or_non_string_content | "
+                "choices_count=%s | content_is_none=%s | content_type=%s | "
+                "content_is_empty=%s",
+                len(choices),
+                content is None,
+                type(content).__name__,
+                (content is not None) and not content.strip(),
+            )
             raise LLMResponseError(
                 "Groq LLM provider returned an empty or non-string response."
             )
 
         model = getattr(response, "model", None)
         if not isinstance(model, str) or not model.strip():
+            logger.error(
+                "Groq LLM response validation failed | failure_category=missing_or_non_string_model | "
+                "model_is_none=%s | model_type=%s",
+                model is None,
+                type(model).__name__,
+            )
             raise LLMResponseError(
                 "Groq LLM provider response is missing a model identifier."
             )
