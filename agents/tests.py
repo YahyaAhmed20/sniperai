@@ -133,7 +133,12 @@ class AgentServiceTestCase(TestCase):
         )
         DocumentText.objects.create(
             document=document,
-            extracted_text="Sample document text for testing.",
+            extracted_text=(
+                "CV for John Doe. Skills: Python, Django, FastAPI, PostgreSQL. "
+                "Experience: 5 years of backend development experience. "
+                "Projects: Built REST API projects using Django REST Framework "
+                "and FastAPI."
+            ),
             extracted_at=None,
             text_length=30,
             checksum="abc123",
@@ -146,11 +151,17 @@ class AgentServiceTestCase(TestCase):
         )
         document.active_index_run = run
         document.save(update_fields=["active_index_run"])
-        for i in range(3):
+        cv_chunks = [
+            "Skills: Python, Django, FastAPI, PostgreSQL.",
+            "Experience: 5 years of backend development experience.",
+            "Projects: Built REST API projects using Django REST Framework "
+            "and FastAPI.",
+        ]
+        for i, content in enumerate(cv_chunks):
             chunk = DocumentChunk.objects.create(
                 index_run=run,
                 chunk_index=i,
-                content=f"chunk {i} content",
+                content=content,
                 content_hash="hash" + str(i),
                 char_offset_start=i * 10,
                 char_offset_end=(i + 1) * 10,
@@ -203,6 +214,78 @@ class _FakeLLMProvider:
                 provider_id=self.provider_id,
             )
         return LLMResponse(content=self._response, model=self.model_id, provider_id=self.provider_id)
+
+
+class _InspectingFakeLLMProvider:
+    """Fake LLM provider that verifies the system prompt before calling tools.
+
+    On the first call, it asserts the system prompt contains the mandatory
+    retrieval instruction before emitting a TOOL_CALL for search_knowledge_base.
+    On the second call, it asserts the user prompt contains the search tool
+    results and produces a final answer based on that content.
+    """
+
+    provider_id = "fake-llm"
+    model_id = "fake-llm-model"
+
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.calls = []
+
+    def generate(self, *, system_prompt, user_prompt):
+        self.calls.append((system_prompt, user_prompt))
+        if self.fail:
+            from knowledge.rag.exceptions import LLMProviderAPIError
+            raise LLMProviderAPIError("LLM provider boom")
+
+        # First call: verify retrieval instruction in system prompt, request search.
+        if len(self.calls) == 1:
+            self.assert_in_prompt(
+                system_prompt,
+                "ALWAYS search first using search_knowledge_base",
+            )
+            self.assert_in_prompt(
+                system_prompt,
+                "Never ask the user to upload or provide a document before "
+                "searching the authorized knowledge base.",
+            )
+            return LLMResponse(
+                content='TOOL_CALL: {"tool_name": "search_knowledge_base", '
+                '"arguments": {"query": "my CV"}}',
+                model=self.model_id,
+                provider_id=self.provider_id,
+            )
+
+        # Second call: verify search results were fed back, produce final answer.
+        self.assert_in_prompt(user_prompt, "search_knowledge_base")
+        # Verify actual CV content from search results appears in the prompt.
+        cv_facts = [
+            "Python", "Django", "FastAPI", "PostgreSQL",
+            "5 years", "backend development", "REST API",
+        ]
+        found_facts = [f for f in cv_facts if f.lower() in user_prompt.lower()]
+        self.assertGreaterEqual(
+            len(found_facts), 3,
+            f"Expected CV facts in search results on second prompt, found: {found_facts}",
+        )
+        # Build final answer from retrieved content, not unrelated hardcoded text.
+        return LLMResponse(
+            content=(
+                "Based on your CV: "
+                + ", ".join(found_facts)
+                + "."
+            ),
+            model=self.model_id,
+            provider_id=self.provider_id,
+        )
+
+    @staticmethod
+    def assert_in_prompt(haystack, needle):
+        if needle not in haystack:
+            raise AssertionError(
+                f"Expected text not found in prompt:\n  needle: {needle}\n"
+                f"  prompt snippet: {haystack[:300]}..."
+            )
 
 
 # ----------------------------------------------------------------------
@@ -446,6 +529,118 @@ class TestAgentExecution(AgentServiceTestCase):
         exec_record = AgentExecution.objects.get(pk=result.execution_id)
         self.assertEqual(exec_record.knowledge_base_id, self.kb.id)
         self.assertNotEqual(exec_record.knowledge_base_id, other_kb.id)
+
+    def test_agent_system_prompt_contains_retrieval_instruction(self):
+        """System prompt must instruct the LLM to search the KB for documents."""
+        prompt = services._build_agent_system_prompt()
+        self.assertIn("ALWAYS search first using search_knowledge_base", prompt)
+        self.assertIn(
+            "Never ask the user to upload or provide a document before "
+            "searching the authorized knowledge base.",
+            prompt,
+        )
+        self.assertIn(
+            "Never fabricate document contents or search results.",
+            prompt,
+        )
+        self.assertIn(
+            "If search returns no relevant results, explain that clearly",
+            prompt,
+        )
+
+    def test_agent_run_document_question_triggers_search_tool(self):
+        """Document-related question triggers search_knowledge_base via system prompt.
+
+        The fake LLM provider inspects the system prompt and only emits a
+        TOOL_CALL when the mandatory retrieval instruction is present.
+        """
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _InspectingFakeLLMProvider()
+
+        result = services.run_agent(
+            conversation=self.conversation,
+            actor=self.owner,
+            query_text="What does my CV say about my work experience?",
+            embedding_provider=emb_provider,
+            llm_provider=llm_provider,
+            max_iterations=2,
+        )
+        self.assertEqual(result.status, "completed")
+        # The LLM provider must have seen the system prompt on both calls.
+        self.assertEqual(len(llm_provider.calls), 2)
+        # First call's system prompt must contain the retrieval instruction.
+        self.assertIn(
+            "ALWAYS search first using search_knowledge_base",
+            llm_provider.calls[0][0],
+        )
+        # The LLM must have requested a search tool call on the first turn.
+        self.assertTrue(
+            llm_provider.calls[0][1].startswith("User question:"),
+            "First user prompt should contain the user question.",
+        )
+        # Tool was executed: at least one ToolCallRecord for search_knowledge_base.
+        self.assertGreater(result.tool_calls_used, 0)
+        from agents.models import ToolCallRecord
+        search_records = ToolCallRecord.objects.filter(
+            execution=result.execution_id,
+            tool_name="search_knowledge_base",
+        )
+        self.assertTrue(search_records.exists())
+        # Second call's user prompt must include the search tool results.
+        self.assertIn("search_knowledge_base", llm_provider.calls[1][1])
+        # Actual CV text from search results appears in the second prompt.
+        cv_fact_in_prompt = any(
+            f in llm_provider.calls[1][1]
+            for f in ["Python", "Django", "FastAPI", "PostgreSQL", "5 years", "REST API"]
+        )
+        self.assertTrue(cv_fact_in_prompt, "CV facts from search results missing from second prompt.")
+        # Final answer should reflect retrieved document content.
+        self.assertEqual(
+            result.final_answer,
+            "Based on your CV: "
+            + ", ".join(
+                f for f in ["Python", "Django", "FastAPI", "PostgreSQL", "5 years", "REST API"]
+                if f.lower() in llm_provider.calls[1][1].lower()
+            )
+            + ".",
+        )
+
+    def test_agent_run_document_question_no_upload_request(self):
+        """Agent must not ask user to upload when KB has indexed documents.
+
+        Verifies the search result drives the final answer, not a hardcoded
+        upload request.
+        """
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _InspectingFakeLLMProvider()
+
+        result = services.run_agent(
+            conversation=self.conversation,
+            actor=self.owner,
+            query_text="What is in my uploaded CV?",
+            embedding_provider=emb_provider,
+            llm_provider=llm_provider,
+            max_iterations=2,
+        )
+        self.assertEqual(result.status, "completed")
+        # Search tool must have been executed.
+        self.assertGreater(result.tool_calls_used, 0)
+        # Actual CV text from search results appears in the second prompt.
+        cv_fact_in_prompt = any(
+            f in llm_provider.calls[1][1]
+            for f in ["Python", "Django", "FastAPI", "PostgreSQL", "5 years", "REST API"]
+        )
+        self.assertTrue(cv_fact_in_prompt, "CV facts from search results missing from second prompt.")
+        # Final answer must reference retrieved document content.
+        self.assertIn("python", result.final_answer.lower())
+        # No upload request in final answer.
+        self.assertNotIn("upload", result.final_answer.lower())
+        self.assertNotIn("provide", result.final_answer.lower())
+        # System prompt must have contained the retrieval instruction.
+        self.assertIn(
+            "ALWAYS search first using search_knowledge_base",
+            llm_provider.calls[0][0],
+        )
 
 
 # ----------------------------------------------------------------------
