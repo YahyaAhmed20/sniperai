@@ -595,10 +595,70 @@ async function loadConversation(convId) {
 
 // Send a message (normal RAG or agent execution, depending on agent mode).
 async function sendMessage(content) {
+    // In-flight guard: prevent concurrent submissions and duplicate
+    // conversation creation when sendMessage is called more than once.
+    if (sending) {
+        return;
+    }
+    sending = true;
     const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]')?.value;
+    const input = document.getElementById("messageInput");
     setLoading(true);
     if (agentInfo) { agentInfo.style.display = "none"; agentInfo.textContent = ""; }
+    let userMessageRendered = false;
     try {
+        // If there is no active conversation, create one first so the first
+        // message is not sent to /conversations/null/ (404). Preserve the
+        // original content; it is sent in the detail_send step below.
+        if (!currentConvId) {
+            const createResp = await fetch(
+                "{% url 'conversations:list_create' org_slug=workspace.organization.slug workspace_slug=workspace.slug kb_slug=knowledge_base.slug %}",
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-CSRFToken": csrfToken || "",
+                    },
+                    body: JSON.stringify({}),
+                    credentials: "same-origin",
+                }
+            );
+            if (!createResp.ok) {
+                const createData = await createResp.json().catch(() => ({}));
+                renderError(createData.error || "{% translate 'Failed to create conversation.' %}");
+                // Restore the user's message so it can be retried.
+                if (input) { input.value = content; autoResizeTextarea(input); }
+                return;
+            }
+            let createData;
+            try {
+                createData = await createResp.json();
+            } catch (e) {
+                renderError("{% translate 'Failed to create conversation. Invalid server response.' %}");
+                if (input) { input.value = content; autoResizeTextarea(input); }
+                return;
+            }
+            // Validate the creation response before assigning currentConvId.
+            if (!createData || !createData.conversation
+                || typeof createData.conversation.id !== "number"
+                || createData.conversation.id <= 0) {
+                renderError("{% translate 'Failed to create conversation. Invalid server response.' %}");
+                if (input) { input.value = content; autoResizeTextarea(input); }
+                return;
+            }
+            currentConvId = createData.conversation.id;
+            // Mark the new conversation as active in the list.
+            document.querySelectorAll(".conv-item").forEach(item => {
+                item.classList.toggle("active", item.dataset.id === String(currentConvId));
+            });
+        }
+
+        // Render user message optimistically only now that we have a valid
+        // conversation, so a failed creation never shows a lost/sent message.
+        renderMessage("user", content, new Date().toISOString());
+        userMessageRendered = true;
+        if (input) { input.value = ""; autoResizeTextarea(input); }
+
         let resp, data;
         if (useAgent) {
             resp = await fetch(
@@ -670,12 +730,23 @@ async function sendMessage(content) {
         }
     } catch (err) {
         renderError("Network error. Please try again.");
+        // Restore content on unexpected network error only if the optimistic
+        // user message was not yet rendered, so it can be retried.
+        if (!userMessageRendered && input) {
+            input.value = content;
+            autoResizeTextarea(input);
+        }
     } finally {
         setLoading(false);
+        sending = false;
     }
 }
 
 let currentConvId = null;
+
+// In-flight guard to prevent concurrent submissions and duplicate
+// conversation creation when sendMessage is called more than once.
+let sending = false;
 
 // Agent mode toggle — explicit agent execution path, separate from normal RAG chat.
 let useAgent = false;
@@ -714,10 +785,8 @@ document.addEventListener("DOMContentLoaded", () => {
         e.preventDefault();
         const content = input.value.trim();
         if (!content) return;
-        // Render user message optimistically
-        renderMessage("user", content, new Date().toISOString());
-        input.value = "";
-        autoResizeTextarea(input);
+        // sendMessage renders the user message optimistically only after a
+        // valid conversation exists, so a failed creation never loses input.
         await sendMessage(content);
     });
 

@@ -811,6 +811,22 @@ class TestConversationAPI(ConversationServiceTestCase):
         self.assertTrue(data["ok"])
         self.assertEqual(data["conversation"]["title"], "API Created")
 
+    def test_api_create_conversation_empty_body(self):
+        """Frontend sends {} when creating a conversation for the first message."""
+        self._login(self.owner)
+        resp = self.client.post(
+            f"/conversations/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 201)
+        data = resp.json()
+        self.assertTrue(data["ok"])
+        self.assertIn("conversation", data)
+        self.assertIn("id", data["conversation"])
+        self.assertEqual(data["conversation"]["title"], "New Conversation")
+        self.assertEqual(data["conversation"]["knowledge_base_id"], self.kb.id)
+
     def test_api_create_conversation_invalid_json(self):
         self._login(self.owner)
         resp = self.client.post(
@@ -929,6 +945,49 @@ class TestConversationAPI(ConversationServiceTestCase):
         self.assertEqual(data["answer"], "Mocked answer")
         self.assertIsNotNone(data["assistant_message"])
         self.assertEqual(data["user_message"]["content"], "Hello")
+
+    def test_api_first_message_creates_conversation_then_sends(self):
+        """First message flow: create conversation via list_create (empty body),
+        then send the message via detail_send using the returned id. No /null/ URL."""
+        self._login(self.owner)
+        query_vec = [0.0] * 1536
+        query_vec[0] = 1.0
+
+        # Step 1: create conversation with empty body (frontend behavior).
+        create_resp = self.client.post(
+            f"/conversations/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        self.assertEqual(create_resp.status_code, 201)
+        create_data = create_resp.json()
+        self.assertTrue(create_data["ok"])
+        conv_id = create_data["conversation"]["id"]
+        self.assertIsNotNone(conv_id)
+
+        # Step 2: send the original message using the returned conversation id.
+        with patch("conversations.views._get_embedding_provider") as mock_emb, \
+             patch("conversations.views._get_llm_provider") as mock_llm:
+            mock_emb.return_value = _FakeEmbeddingProvider(query_vec)
+            mock_llm.return_value = _FakeLLMProvider(response="Mocked answer")
+            send_resp = self.client.post(
+                f"/conversations/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/{conv_id}/",
+                data=json.dumps({"content": "Hello"}),
+                content_type="application/json",
+            )
+        self.assertEqual(send_resp.status_code, 200)
+        send_data = send_resp.json()
+        self.assertTrue(send_data["ok"])
+        self.assertEqual(send_data["user_message"]["content"], "Hello")
+
+        # Verify the conversation now has the message persisted.
+        detail_resp = self.client.get(
+            f"/conversations/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/{conv_id}/"
+        )
+        self.assertEqual(detail_resp.status_code, 200)
+        detail_data = detail_resp.json()
+        self.assertEqual(detail_data["conversation"]["id"], conv_id)
+        self.assertGreaterEqual(len(detail_data["conversation"]["messages"]), 1)
 
     def test_api_send_message_kb_mismatch(self):
         """Send rejects conversation from another KB in same workspace."""
