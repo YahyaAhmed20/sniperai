@@ -45,6 +45,7 @@ def knowledge_base_list(request, org_slug, workspace_slug):
         {
             "workspace": workspace,
             "knowledge_bases": knowledge_bases,
+            "can_write": can_write_workspace_content(request.user, workspace),
         },
     )
 

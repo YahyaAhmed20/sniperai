@@ -78,21 +78,11 @@
                     <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span>
                 </a>
                 {% endif %}
-                {% if nav.agents_url %}
-                <a
-                    href="{{ nav.agents_url }}"
-                    class="nav-link d-flex align-items-center"
-                >
-                    <i class="bi bi-robot me-2"></i>
-                    {% translate 'Agents' %}
-                </a>
-                {% else %}
                 <a class="nav-link disabled d-flex align-items-center" aria-disabled="true">
                     <i class="bi bi-robot me-2 text-muted"></i>
                     <span class="text-muted">{% translate 'Agents' %}</span>
                     <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span>
                 </a>
-                {% endif %}
                 <a class="nav-link disabled d-flex align-items-center" aria-disabled="true">
                     <i class="bi bi-hourglass-split me-2 text-muted"></i>
                     <span class="text-muted">{% translate 'Approvals' %}</span>
@@ -127,11 +117,7 @@
                     {% else %}
                     <a class="nav-link disabled text-muted" aria-disabled="true"><i class="bi bi-chat-right-text me-2 text-muted"></i> {% translate 'Conversations' %} <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span></a>
                     {% endif %}
-                    {% if nav.agents_url %}
-                    <a href="{{ nav.agents_url }}" class="nav-link"><i class="bi bi-robot me-2"></i> {% translate 'Agents' %}</a>
-                    {% else %}
                     <a class="nav-link disabled text-muted" aria-disabled="true"><i class="bi bi-robot me-2 text-muted"></i> {% translate 'Agents' %} <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span></a>
-                    {% endif %}
                     <a class="nav-link disabled text-muted" aria-disabled="true"><i class="bi bi-hourglass-split me-2 text-muted"></i> {% translate 'Approvals' %} <span class="badge bg-secondary ms-auto">{% translate 'Coming Soon' %}</span></a>
                 </nav>
             </div>
