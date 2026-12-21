@@ -24,52 +24,12 @@ from organizations.services import (
     workspace_content_queryset,
 )
 from knowledge.models import KnowledgeBase
-from knowledge.embeddings.llm import GroqLLMProvider, OpenAILLMProvider
+from knowledge.providers import get_embedding_provider, get_llm_provider
 
 from . import services
 from .models import Conversation
 
 logger = logging.getLogger(__name__)
-
-
-def _get_embedding_provider():
-    """Instantiate the embedding provider for RAG.
-
-    Selects the provider via the ``EMBEDDING_PROVIDER`` environment variable
-    (``openai`` default, ``gemini``). In tests, this can be monkeypatched to
-    return a fake provider.
-    """
-    import os
-
-    provider_name = os.environ.get("EMBEDDING_PROVIDER", "openai")
-
-    if provider_name == "gemini":
-        from knowledge.embeddings.gemini import GeminiEmbeddingProvider
-
-        return GeminiEmbeddingProvider()
-
-    # Default: OpenAI embedding provider.
-    from knowledge.embeddings.openai import OpenAIEmbeddingProvider
-
-    return OpenAIEmbeddingProvider()
-
-
-def _get_llm_provider():
-    """Instantiate the LLM provider for answer generation.
-
-    Selects the provider via the ``LLM_PROVIDER`` environment variable
-    (``openai`` default, ``groq``). Requires the matching API key to be set;
-    raises if missing.
-    """
-    import os
-
-    provider_name = os.environ.get("LLM_PROVIDER", "openai")
-
-    if provider_name == "groq":
-        return GroqLLMProvider()
-
-    # Default: OpenAI LLM provider.
-    return OpenAILLMProvider()
 
 
 def _resolve_workspace(request: HttpRequest, org_slug: str, workspace_slug: str):
@@ -342,8 +302,8 @@ def conversation_detail_send(
         return _json_error("Client-submitted assistant messages are not allowed.")
 
     try:
-        embedding_provider = _get_embedding_provider()
-        llm_provider = _get_llm_provider()
+        embedding_provider = get_embedding_provider()
+        llm_provider = get_llm_provider()
     except Exception as exc:
         logger.exception("Failed to initialize LLM providers")
         return _json_error("AI service is not configured.")

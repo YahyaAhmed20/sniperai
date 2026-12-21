@@ -15,6 +15,7 @@ Uses fake/mock providers — no real API calls.
 from __future__ import annotations
 
 import json
+import os
 from unittest.mock import patch, MagicMock
 
 from django.test import TestCase, override_settings
@@ -27,6 +28,8 @@ from organizations.models import Organization, Workspace, OrganizationMembership
 from knowledge.models import KnowledgeBase, Document, DocumentText, DocumentIndexRun, DocumentChunk, DocumentChunkVector
 from knowledge.rag.providers import LLMProvider, LLMResponse
 from knowledge.embeddings.exceptions import EmbeddingAPIError
+from knowledge.embeddings.exceptions import EmbeddingConfigurationError
+from knowledge.providers import get_embedding_provider, get_llm_provider
 from agents import services
 from agents.models import AgentExecution, ToolCallRecord, AgentApproval
 from agents.tools import list_tools, get_tool, search_knowledge_base, get_source_details
@@ -629,13 +632,13 @@ class TestAgentAPI(AgentServiceTestCase):
         query_vec = [0.0] * 1536
         query_vec[0] = 1.0
 
-        with patch("agents.views.OpenAIEmbeddingProvider") as mock_emb_cls, \
-             patch("agents.views.OpenAILLMProvider") as mock_llm_cls:
+        with patch("agents.views.get_embedding_provider") as mock_emb_func, \
+             patch("agents.views.get_llm_provider") as mock_llm_func:
             mock_emb = MagicMock()
             mock_emb.embed_query.return_value = type(
                 "Embedding", (), {"index": 0, "vector": query_vec}
             )()
-            mock_emb_cls.return_value = mock_emb
+            mock_emb_func.return_value = mock_emb
 
             mock_llm = MagicMock()
             mock_llm.generate.return_value = LLMResponse(
@@ -643,7 +646,7 @@ class TestAgentAPI(AgentServiceTestCase):
                 model="fake-model",
                 provider_id="fake-llm",
             )
-            mock_llm_cls.return_value = mock_llm
+            mock_llm_func.return_value = mock_llm
 
             resp = self.client.post(
                 f"/agents/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/{self.conversation.id}/agent/run/",
@@ -660,13 +663,13 @@ class TestAgentAPI(AgentServiceTestCase):
         query_vec = [0.0] * 1536
         query_vec[0] = 1.0
 
-        with patch("agents.views.OpenAIEmbeddingProvider") as mock_emb_cls, \
-             patch("agents.views.OpenAILLMProvider") as mock_llm_cls:
+        with patch("agents.views.get_embedding_provider") as mock_emb_func, \
+             patch("agents.views.get_llm_provider") as mock_llm_func:
             mock_emb = MagicMock()
             mock_emb.embed_query.return_value = type(
                 "Embedding", (), {"index": 0, "vector": query_vec}
             )()
-            mock_emb_cls.return_value = mock_emb
+            mock_emb_func.return_value = mock_emb
 
             mock_llm = MagicMock()
             mock_llm.generate.return_value = LLMResponse(
@@ -674,7 +677,7 @@ class TestAgentAPI(AgentServiceTestCase):
                 model="fake-model",
                 provider_id="fake-llm",
             )
-            mock_llm_cls.return_value = mock_llm
+            mock_llm_func.return_value = mock_llm
 
             resp = self.client.post(
                 f"/agents/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/{self.conversation.id}/agent/run/",
@@ -700,18 +703,18 @@ class TestAgentAPI(AgentServiceTestCase):
     def test_agent_run_api_failure_persists_user_message_only(self):
         self._login(self.owner)
 
-        with patch("agents.views.OpenAIEmbeddingProvider") as mock_emb_cls, \
-             patch("agents.views.OpenAILLMProvider") as mock_llm_cls:
+        with patch("agents.views.get_embedding_provider") as mock_emb_func, \
+             patch("agents.views.get_llm_provider") as mock_llm_func:
             mock_emb = MagicMock()
             mock_emb.embed_query.return_value = type(
                 "Embedding", (), {"index": 0, "vector": [0.0] * 1536}
             )()
-            mock_emb_cls.return_value = mock_emb
+            mock_emb_func.return_value = mock_emb
 
             # LLM provider fails -> agent run fails, no assistant message.
             mock_llm = MagicMock()
             mock_llm.generate.side_effect = RuntimeError("provider down")
-            mock_llm_cls.return_value = mock_llm
+            mock_llm_func.return_value = mock_llm
 
             resp = self.client.post(
                 f"/agents/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/{self.conversation.id}/agent/run/",
@@ -783,3 +786,89 @@ class TestAgentAPI(AgentServiceTestCase):
         data = resp.json()
         self.assertTrue(data["ok"])
         self.assertEqual(data["approval"]["status"], "approved")
+
+    # ------------------------------------------------------------------
+    # Provider selection tests (Agent Mode respects env vars like chat)
+    # ------------------------------------------------------------------
+
+    def test_agent_mode_embedding_provider_selection_gemini(self):
+        from knowledge.embeddings.gemini import GeminiEmbeddingProvider
+        with patch.dict(os.environ, {"EMBEDDING_PROVIDER": "gemini", "GEMINI_API_KEY": "test-key"}):
+            provider = get_embedding_provider()
+            self.assertIsInstance(provider, GeminiEmbeddingProvider)
+
+    def test_agent_mode_embedding_provider_selection_openai(self):
+        from knowledge.embeddings.openai import OpenAIEmbeddingProvider
+        with patch.dict(os.environ, {"EMBEDDING_PROVIDER": "openai", "OPENAI_API_KEY": "test-key"}):
+            provider = get_embedding_provider()
+            self.assertIsInstance(provider, OpenAIEmbeddingProvider)
+
+    def test_agent_mode_llm_provider_selection_groq(self):
+        from knowledge.embeddings.llm import GroqLLMProvider
+        with patch.dict(os.environ, {"LLM_PROVIDER": "groq", "GROQ_API_KEY": "test-key"}):
+            provider = get_llm_provider()
+            self.assertIsInstance(provider, GroqLLMProvider)
+
+    def test_agent_mode_llm_provider_selection_openai(self):
+        from knowledge.embeddings.llm import OpenAILLMProvider
+        with patch.dict(os.environ, {"LLM_PROVIDER": "openai", "OPENAI_API_KEY": "test-key"}):
+            provider = get_llm_provider()
+            self.assertIsInstance(provider, OpenAILLMProvider)
+
+    def test_agent_mode_missing_openai_key_produces_controlled_error(self):
+        with patch.dict(os.environ, {"EMBEDDING_PROVIDER": "openai", "OPENAI_API_KEY": ""}):
+            with self.assertRaises(EmbeddingConfigurationError):
+                get_embedding_provider()
+
+    def test_agent_mode_missing_groq_key_produces_controlled_error(self):
+        from knowledge.rag.exceptions import LLMProviderConfigurationError
+        with patch.dict(os.environ, {"LLM_PROVIDER": "groq", "GROQ_API_KEY": ""}):
+            with self.assertRaises(LLMProviderConfigurationError):
+                get_llm_provider()
+
+    def test_agent_run_api_success_without_openai_api_key(self):
+        """Agent Mode uses Gemini+Groq providers when EMBEDDING_PROVIDER=gemini and
+        LLM_PROVIDER=groq, without requiring OPENAI_API_KEY."""
+        self._login(self.owner)
+        query_vec = [0.0] * 1536
+        query_vec[0] = 1.0
+
+        from knowledge.providers import get_embedding_provider, get_llm_provider
+        from knowledge.embeddings.gemini import GeminiEmbeddingProvider
+        from knowledge.embeddings.llm import GroqLLMProvider
+
+        # Production config: Gemini embeddings + Groq LLM, no OPENAI_API_KEY.
+        with patch.dict(os.environ, {
+            "EMBEDDING_PROVIDER": "gemini",
+            "LLM_PROVIDER": "groq",
+            "OPENAI_API_KEY": "",
+            "GEMINI_API_KEY": "test-gemini-key",
+            "GROQ_API_KEY": "test-groq-key",
+        }):
+            # Patch where the names are bound (agents.views), using the real
+            # factory so genuine Gemini+Groq provider selection is exercised.
+            with patch("agents.views.get_embedding_provider", side_effect=get_embedding_provider), \
+                 patch("agents.views.get_llm_provider", side_effect=get_llm_provider), \
+                 patch.object(GeminiEmbeddingProvider, "embed_query") as mock_embed_query, \
+                 patch.object(GroqLLMProvider, "generate") as mock_generate:
+                mock_embed_query.return_value = type(
+                    "Embedding", (), {"index": 0, "vector": query_vec}
+                )()
+                mock_generate.return_value = LLMResponse(
+                    content="Final answer.",
+                    model="fake-model",
+                    provider_id="groq",
+                )
+
+                resp = self.client.post(
+                    f"/agents/{self.org.slug}/{self.workspace.slug}/{self.kb.slug}/conversations/{self.conversation.id}/agent/run/",
+                    data=json.dumps({"query": "Hello"}),
+                    content_type="application/json",
+                )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["execution"]["final_answer"], "Final answer.")
+        # Assert the factory-selected providers were actually used.
+        mock_embed_query.assert_called_once()
+        mock_generate.assert_called_once()

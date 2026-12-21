@@ -22,10 +22,9 @@ from organizations.services import (
     can_write_workspace_content,
     workspace_content_queryset,
 )
-from knowledge.embeddings.llm import OpenAILLMProvider
-from knowledge.embeddings.openai import OpenAIEmbeddingProvider
 from knowledge.embeddings.service import EmbeddingService
 from knowledge.models import KnowledgeBase
+from knowledge.providers import get_embedding_provider, get_llm_provider
 
 from . import services
 from .models import AgentApproval, AgentExecution
@@ -133,8 +132,8 @@ def agent_run(
         return _json_error("Query text is required.")
 
     try:
-        embedding_provider = EmbeddingService(provider=OpenAIEmbeddingProvider())
-        llm_provider = OpenAILLMProvider()
+        embedding_provider = EmbeddingService(provider=get_embedding_provider())
+        llm_provider = get_llm_provider()
     except Exception as exc:
         logger.exception("Failed to initialize providers")
         return _json_error("AI service is not configured.")
