@@ -430,6 +430,16 @@ def process_document_text(*, document: Document) -> Document:
         text_length = result.text_length
         checksum = result.checksum
     except Exception as exc:
+        # Log the full traceback internally for diagnostics. Only the
+        # exception class name is included in the log message; str(exc) is
+        # intentionally omitted because storage/retrieval exceptions (e.g.
+        # requests.HTTPError) can embed signed Cloudinary URLs, which must
+        # never be written to logs.
+        logger.exception(
+            "Document %s: document retrieval or extraction failed — %s",
+            document.id,
+            exc.__class__.__name__,
+        )
         error_message = _safe_error_message(exc)
 
     # --- Persist results in a short transaction (no file I/O inside) ---
