@@ -172,21 +172,54 @@ class GeminiEmbeddingProvider:
             )
         except httpx.TimeoutException as exc:
             raise EmbeddingTimeoutError(
-                "Request to the Gemini embedding provider timed out."
+                "Request to the Gemini embedding provider timed out.",
+                provider="gemini",
+                status_code=None,
+                error_category="timeout",
             ) from exc
         except httpx.ConnectError as exc:
             raise EmbeddingAPIError(
-                "Unable to connect to the Gemini embedding provider."
+                "Unable to connect to the Gemini embedding provider.",
+                provider="gemini",
+                status_code=None,
+                error_category="connection",
             ) from exc
         except httpx.HTTPError as exc:
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            if status_code in (401, 403):
+                error_category = "authentication"
+            elif status_code == 429:
+                error_category = "rate_limit"
+            elif status_code and 500 <= status_code < 600:
+                error_category = "provider_error"
+            elif status_code and 400 <= status_code < 500:
+                error_category = "provider_error"
+            else:
+                error_category = "provider_error"
             raise EmbeddingAPIError(
-                "Gemini embedding provider request failed."
+                "Gemini embedding provider request failed.",
+                provider="gemini",
+                status_code=status_code,
+                error_category=error_category,
             ) from exc
 
         if response.status_code >= 400:
+            status_code = response.status_code
+            if status_code in (401, 403):
+                error_category = "authentication"
+            elif status_code == 429:
+                error_category = "rate_limit"
+            elif 500 <= status_code < 600:
+                error_category = "provider_error"
+            elif 400 <= status_code < 500:
+                error_category = "provider_error"
+            else:
+                error_category = "provider_error"
             raise EmbeddingAPIError(
-                f"Gemini embedding provider returned an error "
-                f"(HTTP {response.status_code})."
+                "Gemini embedding provider returned an error.",
+                provider="gemini",
+                status_code=status_code,
+                error_category=error_category,
             )
 
         return self._validate_response(response, len(texts))

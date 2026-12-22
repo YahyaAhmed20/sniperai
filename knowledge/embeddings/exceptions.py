@@ -22,7 +22,25 @@ class EmbeddingResponseError(EmbeddingError):
 
 
 class EmbeddingAPIError(EmbeddingError):
-    """Raised when the provider API itself fails (wraps SDK errors)."""
+    """Raised when the provider API itself fails (wraps SDK errors).
+
+    Safe to surface to operators: never contains API keys, secrets, or
+    complete document contents. Carries optional safe diagnostic metadata:
+    provider name, HTTP status code, and error category.
+    """
+
+    def __init__(
+        self,
+        message: str = "Embedding provider request failed.",
+        *,
+        provider: str | None = None,
+        status_code: int | None = None,
+        error_category: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.provider = provider
+        self.status_code = status_code
+        self.error_category = error_category
 
 
 class EmbeddingTimeoutError(EmbeddingAPIError):

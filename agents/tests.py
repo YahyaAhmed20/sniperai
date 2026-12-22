@@ -29,6 +29,8 @@ from knowledge.models import KnowledgeBase, Document, DocumentText, DocumentInde
 from knowledge.rag.providers import LLMProvider, LLMResponse
 from knowledge.embeddings.exceptions import EmbeddingAPIError
 from knowledge.embeddings.exceptions import EmbeddingConfigurationError
+from knowledge.embeddings.openai import OpenAIEmbeddingProvider
+from knowledge.embeddings.gemini import GeminiEmbeddingProvider
 from knowledge.providers import get_embedding_provider, get_llm_provider
 from agents import services
 from agents.models import AgentExecution, ToolCallRecord, AgentApproval
@@ -948,6 +950,379 @@ class TestAgentRetrievalRegression(AgentServiceTestCase):
             )
         self.assertEqual(result.status, "completed")
         mock_logger.error.assert_not_called()
+
+    def test_embedding_api_error_logs_provider_and_class_safely(self):
+        """EmbeddingAPIError logs provider name and class but not message."""
+        from unittest.mock import patch
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        # emb_provider.provider_id == "openai" (set in _FakeEmbeddingProvider)
+        llm_provider = _FakeLLMProvider(response="Final answer.")
+
+        with patch.object(
+            services, "semantic_search", side_effect=EmbeddingAPIError("API down")
+        ), patch.object(services.logger, "error") as mock_logger:
+            result = services.run_agent(
+                conversation=self.conversation,
+                actor=self.owner,
+                query_text="Hello",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+                max_iterations=1,
+            )
+        self.assertEqual(result.status, "completed")
+        mock_logger.error.assert_called_once()
+        args, kwargs = mock_logger.error.call_args
+        message = args[0]
+        self.assertIn("failure_category=retrieval_failed", message)
+        self.assertIn("exception_class=EmbeddingAPIError", message)
+        self.assertIn("provider=fake-embed", message)
+        # Exception message must NOT be logged.
+        self.assertNotIn("API down", message)
+
+    def test_embedding_api_error_with_unknown_provider_logs_unknown(self):
+        """EmbeddingAPIError with unknown provider_id logs provider=unknown."""
+        from unittest.mock import patch
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        # Override provider_id to test unknown case
+        emb_provider.provider_id = "unknown-provider"
+        llm_provider = _FakeLLMProvider(response="Final answer.")
+
+        with patch.object(
+            services, "semantic_search", side_effect=EmbeddingAPIError("boom")
+        ), patch.object(services.logger, "error") as mock_logger:
+            result = services.run_agent(
+                conversation=self.conversation,
+                actor=self.owner,
+                query_text="Hello",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+                max_iterations=1,
+            )
+        self.assertEqual(result.status, "completed")
+        mock_logger.error.assert_called_once()
+        args, kwargs = mock_logger.error.call_args
+        message = args[0]
+        self.assertIn("failure_category=retrieval_failed", message)
+        self.assertIn("exception_class=EmbeddingAPIError", message)
+        self.assertIn("provider=unknown-provider", message)
+        # Exception message must NOT be logged.
+        self.assertNotIn("boom", message)
+
+    def test_embedding_api_error_logs_authentication_category(self):
+        """EmbeddingAPIError with status 401 logs authentication category."""
+        from unittest.mock import patch
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Final answer.")
+
+        with patch.object(
+            services, "semantic_search",
+            side_effect=EmbeddingAPIError(
+                "Unauthorized",
+                provider="openai",
+                status_code=401,
+                error_category="authentication",
+            )
+        ), patch.object(services.logger, "error") as mock_logger:
+            result = services.run_agent(
+                conversation=self.conversation,
+                actor=self.owner,
+                query_text="Hello",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+                max_iterations=1,
+            )
+        self.assertEqual(result.status, "completed")
+        mock_logger.error.assert_called_once()
+        args, kwargs = mock_logger.error.call_args
+        message = args[0]
+        self.assertIn("failure_category=retrieval_failed", message)
+        self.assertIn("exception_class=EmbeddingAPIError", message)
+        self.assertIn("provider=openai", message)
+        self.assertIn("status_code=401", message)
+        self.assertIn("error_category=authentication", message)
+        self.assertNotIn("Unauthorized", message)
+
+    def test_embedding_api_error_logs_rate_limit_category(self):
+        """EmbeddingAPIError with status 429 logs rate_limit category."""
+        from unittest.mock import patch
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Final answer.")
+
+        with patch.object(
+            services, "semantic_search",
+            side_effect=EmbeddingAPIError(
+                "Rate limited",
+                provider="openai",
+                status_code=429,
+                error_category="rate_limit",
+            )
+        ), patch.object(services.logger, "error") as mock_logger:
+            result = services.run_agent(
+                conversation=self.conversation,
+                actor=self.owner,
+                query_text="Hello",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+                max_iterations=1,
+            )
+        self.assertEqual(result.status, "completed")
+        mock_logger.error.assert_called_once()
+        args, kwargs = mock_logger.error.call_args
+        message = args[0]
+        self.assertIn("failure_category=retrieval_failed", message)
+        self.assertIn("exception_class=EmbeddingAPIError", message)
+        self.assertIn("provider=openai", message)
+        self.assertIn("status_code=429", message)
+        self.assertIn("error_category=rate_limit", message)
+        self.assertNotIn("Rate limited", message)
+
+    def test_embedding_api_error_logs_timeout_category(self):
+        """EmbeddingAPIError with timeout category logs safely."""
+        from unittest.mock import patch
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Final answer.")
+
+        with patch.object(
+            services, "semantic_search",
+            side_effect=EmbeddingAPIError(
+                "Timeout",
+                provider="gemini",
+                status_code=None,
+                error_category="timeout",
+            )
+        ), patch.object(services.logger, "error") as mock_logger:
+            result = services.run_agent(
+                conversation=self.conversation,
+                actor=self.owner,
+                query_text="Hello",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+                max_iterations=1,
+            )
+        self.assertEqual(result.status, "completed")
+        mock_logger.error.assert_called_once()
+        args, kwargs = mock_logger.error.call_args
+        message = args[0]
+        self.assertIn("failure_category=retrieval_failed", message)
+        self.assertIn("exception_class=EmbeddingAPIError", message)
+        self.assertIn("provider=gemini", message)
+        self.assertIn("status_code=None", message)
+        self.assertIn("error_category=timeout", message)
+        self.assertNotIn("Timeout", message)
+
+    def test_embedding_api_error_logs_provider_error_category(self):
+        """EmbeddingAPIError with status 503 logs provider_error category."""
+        from unittest.mock import patch
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Final answer.")
+
+        with patch.object(
+            services, "semantic_search",
+            side_effect=EmbeddingAPIError(
+                "Service unavailable",
+                provider="openai",
+                status_code=503,
+                error_category="provider_error",
+            )
+        ), patch.object(services.logger, "error") as mock_logger:
+            result = services.run_agent(
+                conversation=self.conversation,
+                actor=self.owner,
+                query_text="Hello",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+                max_iterations=1,
+            )
+        self.assertEqual(result.status, "completed")
+        mock_logger.error.assert_called_once()
+        args, kwargs = mock_logger.error.call_args
+        message = args[0]
+        self.assertIn("failure_category=retrieval_failed", message)
+        self.assertIn("exception_class=EmbeddingAPIError", message)
+        self.assertIn("provider=openai", message)
+        self.assertIn("status_code=503", message)
+        self.assertIn("error_category=provider_error", message)
+        self.assertNotIn("Service unavailable", message)
+
+    def test_embedding_api_error_backward_compatible_message_only(self):
+        """EmbeddingAPIError with message only (backward compatibility)."""
+        err = EmbeddingAPIError("Simple error message")
+        self.assertEqual(str(err), "Simple error message")
+        self.assertIsNone(err.provider)
+        self.assertIsNone(err.status_code)
+        self.assertIsNone(err.error_category)
+
+    def test_embedding_api_error_with_provider_only(self):
+        """EmbeddingAPIError with provider only."""
+        err = EmbeddingAPIError("Failed", provider="openai")
+        self.assertEqual(err.provider, "openai")
+        self.assertIsNone(err.status_code)
+        self.assertIsNone(err.error_category)
+
+    def test_embedding_api_error_full_fields(self):
+        """EmbeddingAPIError with all fields."""
+        err = EmbeddingAPIError(
+            "Failed",
+            provider="gemini",
+            status_code=503,
+            error_category="provider_error",
+        )
+        self.assertEqual(err.provider, "gemini")
+        self.assertEqual(err.status_code, 503)
+        self.assertEqual(err.error_category, "provider_error")
+
+
+class TestOpenAIEmbeddingProviderClassification(AgentServiceTestCase):
+    """Unit tests for OpenAIEmbeddingProvider error classification."""
+
+    def setUp(self):
+        self.provider = OpenAIEmbeddingProvider()
+        self.provider._client = MagicMock()
+
+    def test_openai_authentication_401(self):
+        """OpenAI 401 -> authentication category."""
+        from unittest.mock import patch
+        from openai import APIStatusError
+
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        exc = APIStatusError("Unauthorized", response=mock_response, body=None)
+
+        self.provider._client.embeddings.create = MagicMock(side_effect=exc)
+        with self.assertRaises(EmbeddingAPIError) as ctx:
+            self.provider._embed_batch(["test"])
+        self.assertEqual(ctx.exception.provider, "openai")
+        self.assertEqual(ctx.exception.status_code, 401)
+        self.assertEqual(ctx.exception.error_category, "authentication")
+
+    def test_openai_authentication_403(self):
+        """OpenAI 403 -> authentication category."""
+        from unittest.mock import patch
+        from openai import APIStatusError
+
+        mock_response = MagicMock()
+        mock_response.status_code = 403
+        exc = APIStatusError("Forbidden", response=mock_response, body=None)
+
+        self.provider._client.embeddings.create = MagicMock(side_effect=exc)
+        with self.assertRaises(EmbeddingAPIError) as ctx:
+            self.provider._embed_batch(["test"])
+        self.assertEqual(ctx.exception.error_category, "authentication")
+
+    def test_openai_rate_limit_429(self):
+        """OpenAI 429 -> rate_limit category."""
+        from unittest.mock import patch
+        from openai import RateLimitError
+
+        mock_response = MagicMock()
+        mock_response.status_code = 429
+        exc = RateLimitError("Rate limited", response=mock_response, body=None)
+
+        self.provider._client.embeddings.create = MagicMock(side_effect=exc)
+        with self.assertRaises(EmbeddingAPIError) as ctx:
+            self.provider._embed_batch(["test"])
+        self.assertEqual(ctx.exception.error_category, "rate_limit")
+        self.assertEqual(ctx.exception.status_code, 429)
+
+    def test_openai_provider_error_503(self):
+        """OpenAI 503 -> provider_error category."""
+        from unittest.mock import patch
+        from openai import APIStatusError
+
+        mock_response = MagicMock()
+        mock_response.status_code = 503
+        exc = APIStatusError("Server error", response=mock_response, body=None)
+
+        self.provider._client.embeddings.create = MagicMock(side_effect=exc)
+        with self.assertRaises(EmbeddingAPIError) as ctx:
+            self.provider._embed_batch(["test"])
+        self.assertEqual(ctx.exception.error_category, "provider_error")
+        self.assertEqual(ctx.exception.status_code, 503)
+
+    def test_openai_connection_error(self):
+        """OpenAI connection error -> connection category."""
+        from unittest.mock import patch
+        from openai import APIConnectionError
+
+        exc = APIConnectionError("Connection failed")
+
+        self.provider._client.embeddings.create = MagicMock(side_effect=exc)
+        with self.assertRaises(EmbeddingAPIError) as ctx:
+            self.provider._embed_batch(["test"])
+        self.assertEqual(ctx.exception.error_category, "connection")
+        self.assertIsNone(ctx.exception.status_code)
+
+
+class TestGeminiEmbeddingProviderClassification(AgentServiceTestCase):
+    """Unit tests for GeminiEmbeddingProvider error classification."""
+
+    def setUp(self):
+        self.provider = GeminiEmbeddingProvider()
+        self.provider._client = MagicMock()
+
+    def test_gemini_authentication_401(self):
+        """Gemini 401 -> authentication category."""
+        from unittest.mock import patch
+        import httpx
+
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        exc = httpx.HTTPStatusError("Unauthorized", request=MagicMock(), response=mock_response)
+
+        self.provider._client.post = MagicMock(side_effect=exc)
+        with self.assertRaises(EmbeddingAPIError) as ctx:
+            self.provider._embed_batch(["test"])
+        self.assertEqual(ctx.exception.error_category, "authentication")
+        self.assertEqual(ctx.exception.status_code, 401)
+
+    def test_gemini_rate_limit_429(self):
+        """Gemini 429 -> rate_limit category."""
+        from unittest.mock import patch
+        import httpx
+
+        mock_response = MagicMock()
+        mock_response.status_code = 429
+        exc = httpx.HTTPStatusError("Rate limited", request=MagicMock(), response=mock_response)
+
+        self.provider._client.post = MagicMock(side_effect=exc)
+        with self.assertRaises(EmbeddingAPIError) as ctx:
+            self.provider._embed_batch(["test"])
+        self.assertEqual(ctx.exception.error_category, "rate_limit")
+        self.assertEqual(ctx.exception.status_code, 429)
+
+    def test_gemini_provider_error_503(self):
+        """Gemini 503 -> provider_error category."""
+        from unittest.mock import patch
+        import httpx
+
+        mock_response = MagicMock()
+        mock_response.status_code = 503
+        exc = httpx.HTTPStatusError("Server error", request=MagicMock(), response=mock_response)
+
+        self.provider._client.post = MagicMock(side_effect=exc)
+        with self.assertRaises(EmbeddingAPIError) as ctx:
+            self.provider._embed_batch(["test"])
+        self.assertEqual(ctx.exception.error_category, "provider_error")
+        self.assertEqual(ctx.exception.status_code, 503)
+
+    def test_gemini_connection_error(self):
+        """Gemini connection error -> connection category."""
+        from unittest.mock import patch
+        import httpx
+
+        exc = httpx.ConnectError("Connection failed")
+
+        self.provider._client.post = MagicMock(side_effect=exc)
+        with self.assertRaises(EmbeddingAPIError) as ctx:
+            self.provider._embed_batch(["test"])
+        self.assertEqual(ctx.exception.error_category, "connection")
+        self.assertIsNone(ctx.exception.status_code)
 
 
 class TestApprovalLifecycle(AgentServiceTestCase):

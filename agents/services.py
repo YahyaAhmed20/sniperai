@@ -25,6 +25,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from knowledge.embeddings.exceptions import EmbeddingAPIError
 from knowledge.embeddings.providers import EmbeddingProvider
 from knowledge.rag.providers import LLMProvider, LLMResponse
 from knowledge.models import KnowledgeBase
@@ -244,6 +245,20 @@ def run_agent(
             "Automatic knowledge base retrieval failed | failure_category=permission_denied | exception_class=PermissionDenied",
         )
         retrieval_error = "permission_denied"
+        search_results = []
+    except EmbeddingAPIError as exc:
+        provider_name = (
+            getattr(exc, "provider", None)
+            or getattr(embedding_provider, "provider_id", None)
+            or "unknown"
+        )
+        logger.error(
+            "Automatic knowledge base retrieval failed | failure_category=retrieval_failed | exception_class=EmbeddingAPIError | provider=%s | status_code=%s | error_category=%s",
+            provider_name,
+            exc.status_code,
+            exc.error_category,
+        )
+        retrieval_error = "retrieval_failed"
         search_results = []
     except Exception as exc:  # defensive — log class only, never message
         logger.error(

@@ -1169,7 +1169,12 @@ def semantic_search(
     except EmbeddingAPIError:
         raise
     except Exception as exc:
-        raise EmbeddingAPIError(f"Embedding provider failed: {exc}") from exc
+        raise EmbeddingAPIError(
+            "Embedding provider request failed.",
+            provider=getattr(provider, "provider_id", None),
+            status_code=None,
+            error_category="provider_error",
+        ) from exc
 
     # --- Validate query embedding ---
     if query_embedding is None:

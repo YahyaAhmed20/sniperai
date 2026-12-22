@@ -133,27 +133,61 @@ class OpenAIEmbeddingProvider:
             )
         except APITimeoutError as exc:
             raise EmbeddingTimeoutError(
-                "Request to the embedding provider timed out."
+                "Request to the embedding provider timed out.",
+                provider="openai",
+                status_code=getattr(exc, "status_code", None),
+                error_category="timeout",
             ) from exc
         except APIConnectionError as exc:
             raise EmbeddingAPIError(
-                "Unable to connect to the embedding provider."
+                "Unable to connect to the embedding provider.",
+                provider="openai",
+                status_code=getattr(exc, "status_code", None),
+                error_category="connection",
             ) from exc
         except RateLimitError as exc:
             raise EmbeddingAPIError(
-                "Embedding provider rate limit exceeded."
+                "Embedding provider rate limit exceeded.",
+                provider="openai",
+                status_code=getattr(exc, "status_code", None),
+                error_category="rate_limit",
             ) from exc
         except APIStatusError as exc:
+            status_code = getattr(exc, "status_code", None)
+            if status_code in (401, 403):
+                error_category = "authentication"
+            elif status_code == 429:
+                error_category = "rate_limit"
+            elif status_code and 500 <= status_code < 600:
+                error_category = "provider_error"
+            elif status_code and 400 <= status_code < 500:
+                error_category = "provider_error"
+            else:
+                error_category = "provider_error"
             raise EmbeddingAPIError(
-                "Embedding provider returned an error."
+                "Embedding provider returned an error.",
+                provider="openai",
+                status_code=status_code,
+                error_category=error_category,
             ) from exc
         except APIError as exc:
             raise EmbeddingAPIError(
-                "Embedding provider request failed."
+                "Embedding provider request failed.",
+                provider="openai",
+                status_code=getattr(exc, "status_code", None),
+                error_category="provider_error",
             ) from exc
         except Exception as exc:  # defensive: never expose SDK internals
-            logger.exception("Unexpected error calling embedding provider")
-            raise EmbeddingAPIError("Embedding provider request failed.") from exc
+            logger.error(
+                "Unexpected error calling embedding provider | exception_class=%s",
+                type(exc).__name__,
+            )
+            raise EmbeddingAPIError(
+                "Embedding provider request failed.",
+                provider="openai",
+                status_code=None,
+                error_category="provider_error",
+            ) from exc
 
         return self._validate_response(response, len(texts))
 
