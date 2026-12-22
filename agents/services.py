@@ -235,31 +235,20 @@ def run_agent(
         )
     except SemanticSearchError:
         logger.error(
-            "Automatic knowledge base retrieval failed",
-            extra={
-                "failure_category": "retrieval_failed",
-                "exception_class": "SemanticSearchError",
-            },
+            "Automatic knowledge base retrieval failed | failure_category=retrieval_failed | exception_class=SemanticSearchError",
         )
         retrieval_error = "retrieval_failed"
         search_results = []
     except PermissionDenied:
         logger.error(
-            "Automatic knowledge base retrieval failed",
-            extra={
-                "failure_category": "permission_denied",
-                "exception_class": "PermissionDenied",
-            },
+            "Automatic knowledge base retrieval failed | failure_category=permission_denied | exception_class=PermissionDenied",
         )
         retrieval_error = "permission_denied"
         search_results = []
     except Exception as exc:  # defensive — log class only, never message
         logger.error(
-            "Automatic knowledge base retrieval failed",
-            extra={
-                "failure_category": "retrieval_failed",
-                "exception_class": type(exc).__name__,
-            },
+            "Automatic knowledge base retrieval failed | failure_category=retrieval_failed | exception_class=%s",
+            type(exc).__name__,
         )
         retrieval_error = "retrieval_failed"
         search_results = []
