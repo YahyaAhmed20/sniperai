@@ -847,6 +847,109 @@ class TestAgentRetrievalRegression(AgentServiceTestCase):
         from agents.models import AgentExecution
         execution = AgentExecution.objects.get(pk=result.execution_id)
         self.assertEqual(execution.status, AgentExecution.Status.FAILED)
+
+    def test_retrieval_failure_logs_exception_class_safely(self):
+        """SemanticSearchError is logged with exception class but not message."""
+        from unittest.mock import patch
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Final answer.")
+
+        with patch.object(services, "semantic_search", side_effect=SemanticSearchError("Query text is required.")):
+            with patch.object(services.logger, "error") as mock_logger:
+                result = services.run_agent(
+                    conversation=self.conversation,
+                    actor=self.owner,
+                    query_text="Hello",
+                    embedding_provider=emb_provider,
+                    llm_provider=llm_provider,
+                    max_iterations=1,
+                )
+        self.assertEqual(result.status, "completed")
+        mock_logger.error.assert_called_once()
+        args, kwargs = mock_logger.error.call_args
+        message = args[0]
+        self.assertIn("failure_category=retrieval_failed", message)
+        self.assertIn("exception_class=SemanticSearchError", message)
+        # Exception message must NOT be logged (could contain secrets).
+        self.assertNotIn("Query text is required", message)
+        self.assertNotIn("query_text", message)
+
+    def test_permission_denied_logs_exception_class_safely(self):
+        """PermissionDenied is logged with exception class but not message."""
+        from unittest.mock import patch
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Final answer.")
+
+        # Use an actor without workspace content access.
+        other_user = self.create_user("other@example.com")
+        with patch.object(services, "semantic_search", side_effect=PermissionDenied("You do not have access to this workspace content.")):
+            with patch.object(services.logger, "error") as mock_logger:
+                result = services.run_agent(
+                    conversation=self.conversation,
+                    actor=other_user,
+                    query_text="Hello",
+                    embedding_provider=emb_provider,
+                    llm_provider=llm_provider,
+                    max_iterations=1,
+                )
+        self.assertEqual(result.status, "completed")
+        mock_logger.error.assert_called_once()
+        args, kwargs = mock_logger.error.call_args
+        message = args[0]
+        self.assertIn("failure_category=permission_denied", message)
+        self.assertIn("exception_class=PermissionDenied", message)
+        # Exception message must NOT be logged.
+        self.assertNotIn("You do not have access", message)
+        self.assertNotIn("workspace content", message)
+
+    def test_unexpected_exception_logs_class_name_safely(self):
+        """Generic exception is logged with class name but not message."""
+        from unittest.mock import patch
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Final answer.")
+
+        with patch.object(services, "semantic_search", side_effect=RuntimeError("boom")):
+            with patch.object(services.logger, "error") as mock_logger:
+                result = services.run_agent(
+                    conversation=self.conversation,
+                    actor=self.owner,
+                    query_text="Hello",
+                    embedding_provider=emb_provider,
+                    llm_provider=llm_provider,
+                    max_iterations=1,
+                )
+        self.assertEqual(result.status, "completed")
+        mock_logger.error.assert_called_once()
+        args, kwargs = mock_logger.error.call_args
+        message = args[0]
+        self.assertIn("failure_category=retrieval_failed", message)
+        self.assertIn("exception_class=RuntimeError", message)
+        # Exception message must NOT be logged.
+        self.assertNotIn("boom", message)
+
+    def test_no_logging_when_retrieval_succeeds(self):
+        """No error logging when semantic_search succeeds."""
+        from unittest.mock import patch
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Final answer.")
+
+        with patch.object(services.logger, "error") as mock_logger:
+            result = services.run_agent(
+                conversation=self.conversation,
+                actor=self.owner,
+                query_text="Hello",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+                max_iterations=1,
+            )
+        self.assertEqual(result.status, "completed")
+        mock_logger.error.assert_not_called()
+
+
 class TestApprovalLifecycle(AgentServiceTestCase):
     def setUp(self):
         self.owner = self.create_user("owner@example.com")

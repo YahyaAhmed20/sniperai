@@ -126,6 +126,29 @@ If all pass, the implementation is ready for production deployment review.
   - Docker push job gated on test, secret-scan, and dependency-scan passing
   - Push only runs on `push` events (not pull_request)
 
+### M3: Cloud & DevOps — GitHub Actions CI/CD + ECR — COMPLETED (local only)
+- `.github/workflows/ci.yml` extended with:
+  - Docker image build with commit-SHA tag (`${{ github.sha }}`)
+  - Amazon ECR login using `aws-actions/amazon-ecr-login@v2` (secrets: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION)
+  - Docker image push to ECR using immutable commit-SHA tag (`${ECR_REPOSITORY_URL}:${IMAGE_TAG}`)
+  - TruffleHog secret scanning (`trufflesecurity/trufflehog@main`)
+  - pip-audit dependency scanning
+  - Deployment explicitly disabled (no deploy steps)
+  - Docker push job gated on test, secret-scan, and dependency-scan passing
+  - Push only runs on `push` events (not pull_request)
+
+### M4: Agent Mode Diagnostic Logging for Retrieval Failures — COMPLETED (local only)
+- `agents/services.py`: `_ask_llm`/`run_agent` automatic retrieval exception handlers now log safe diagnostics:
+  - `SemanticSearchError` → logs `failure_category=retrieval_failed`, `exception_class=SemanticSearchError`
+  - `PermissionDenied` → logs `failure_category=permission_denied`, `exception_class=PermissionDenied`
+  - Generic `Exception` → logs `failure_category=retrieval_failed`, `exception_class=<class name>`
+  - Exception message (`str(exc)`) is NEVER logged — prevents API keys/secrets leakage
+- `agents/tests.py` — Added 4 new tests:
+  - `test_retrieval_failure_logs_exception_class_safely` — SemanticSearchError logged with class but not message
+  - `test_permission_denied_logs_exception_class_safely` — PermissionDenied logged with class but not message
+  - `test_unexpected_exception_logs_class_name_safely` — Generic exception logged with class name but not message
+  - `test_no_logging_when_retrieval_succeeds` — No error logging on successful retrieval
+
 ## Next Milestone
 
 **Full Django test suite execution on isolated PostgreSQL**
@@ -142,6 +165,7 @@ python manage.py test agents
 This must verify all tests pass, including:
 - `TestAgentExecution` (15 tests)
 - `TestAgentRetrievalRegression` (3 new tests)
+- `TestAgentRetrievalLogging` (4 new diagnostic logging tests)
 - `TestApprovalLifecycle`
 - `TestAgentAPI`
 - `TestToolRegistry`
@@ -154,9 +178,15 @@ If all pass, the implementation is ready for production deployment review.
 | Item | Reason |
 |------|--------|
 | Full Django tests | Blocked — SQLite test database creation fails with `sqlite3.OperationalError: near "WITH": syntax error` (PostgreSQL-specific migration). Requires PostgreSQL in CI/production. |
-| Production deployment | Not performed (explicitly disabled in CI workflow). |
+| Production deployment | Not performed. |
 | Migrations | Not run (prohibited). |
 | Commit / Push | Not performed (uncommitted changes only). |
 | Railway configuration changes | Not performed. |
 | Terraform plan/apply | Not run (prohibited — no AWS credentials or API access). |
 | CI/CD workflow execution | Not run (requires GitHub Secrets: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION, ECR_REPOSITORY_URL). |
+
+## Files Changed (Uncommitted)
+
+- `agents/services.py` (+~15, 0) — Safe diagnostic logging in retrieval exception handlers
+- `agents/tests.py` (+~100, 0) — 4 new diagnostic logging tests
+- `KILO_HANDOFF.md` — Updated with M4 milestone details
