@@ -28,6 +28,7 @@ from django.utils import timezone
 from knowledge.embeddings.providers import EmbeddingProvider
 from knowledge.rag.providers import LLMProvider, LLMResponse
 from knowledge.models import KnowledgeBase
+from knowledge.services import SemanticSearchError, semantic_search
 
 from . import tools
 from .exceptions import (
@@ -63,6 +64,7 @@ DEFAULT_MAX_ITERATIONS = 5
 DEFAULT_MAX_TOOL_CALLS = 10
 DEFAULT_MAX_OUTPUT_SIZE = 4000
 DEFAULT_MAX_DURATION_SECONDS = 60
+DEFAULT_MAX_RETRIEVED_CONTEXT_CHARS = 2000
 
 
 # ---------------------------------------------------------------------------
@@ -217,6 +219,131 @@ def run_agent(
     error_category = ""
     error_message = ""
 
+    # --- Automatic knowledge base retrieval (before LLM loop) ---
+    # Retrieval is performed by application orchestration, not dependent on
+    # the LLM deciding to issue a tool call. The conversation's Knowledge
+    # Base is used exclusively — never a model-supplied KB ID.
+    retrieval_error = ""
+    search_results: List = []
+    try:
+        search_results = semantic_search(
+            query_text=query_text,
+            knowledge_base=knowledge_base,
+            actor=actor,
+            provider=embedding_provider,
+            limit=5,
+        )
+    except SemanticSearchError:
+        retrieval_error = "retrieval_failed"
+        search_results = []
+    except PermissionDenied:
+        retrieval_error = "permission_denied"
+        search_results = []
+    except Exception:  # defensive
+        retrieval_error = "retrieval_failed"
+        search_results = []
+
+    # Build bounded context string from retrieved chunks for the LLM.
+    # Truncate at DEFAULT_MAX_RETRIEVED_CONTEXT_CHARS with an indicator so
+    # the LLM knows context was cut, without silently losing data.
+    context_parts = []
+    context_chars = 0
+    truncated = False
+    for result in search_results:
+        chunk_text = (
+            f"Document: {result.document.original_filename}\n"
+            f"Chunk {result.chunk.chunk_index}: {result.chunk.content}\n"
+        )
+        if context_chars + len(chunk_text) > DEFAULT_MAX_RETRIEVED_CONTEXT_CHARS:
+            truncated = True
+            break
+        context_parts.append(chunk_text)
+        context_chars += len(chunk_text)
+    if truncated:
+        context_parts.append(
+            "... [context truncated to "
+            f"{DEFAULT_MAX_RETRIEVED_CONTEXT_CHARS} characters]"
+        )
+    retrieved_context = "\n".join(context_parts) if context_parts else ""
+
+    # Record automatic retrieval as a ToolCallRecord for audit purposes.
+    # This is not counted against tool_calls_used (not LLM-initiated).
+    # Wrapped in try/except so an unexpected database error cannot leave
+    # the execution stuck in RUNNING state.
+    retrieval_record_created = False
+    try:
+        ToolCallRecord.objects.create(
+            execution=execution,
+            tool_name="automatic_retrieval",
+            arguments={"query": query_text, "limit": 5},
+            status=(
+                ToolCallRecord.Status.COMPLETED
+                if retrieval_error == ""
+                else ToolCallRecord.Status.FAILED
+            ),
+            result=(
+                {
+                    "chunks": [
+                        {
+                            "chunk_id": r.chunk.pk,
+                            "document_id": r.document.pk,
+                            "document_filename": r.document.original_filename,
+                            "chunk_index": r.chunk.chunk_index,
+                            "similarity": _finite_float(r.similarity),
+                        }
+                        for r in search_results
+                    ],
+                    "count": len(search_results),
+                }
+                if retrieval_error == ""
+                else None
+            ),
+            error_category=retrieval_error,
+        )
+        retrieval_record_created = True
+    except Exception:  # defensive — never leave execution stuck in RUNNING
+        execution.status = AgentExecution.Status.FAILED
+        error_category = "retrieval_record_failed"
+        error_message = "Failed to record automatic retrieval."
+        execution.completed_at = timezone.now()
+        execution.save(
+            update_fields=[
+                "status",
+                "iterations_used",
+                "tool_calls_used",
+                "completed_at",
+                "final_answer",
+                "error_category",
+                "error_message",
+            ]
+        )
+        return AgentRunResult(
+            execution_id=execution.pk,
+            status=execution.status,
+            final_answer="",
+            tool_calls=tool_call_summaries,
+            error_category=error_category,
+            error_message=error_message,
+            iterations_used=iterations_used,
+            tool_calls_used=tool_calls_used,
+        )
+    if retrieval_error:
+        tool_call_summaries.append(
+            {
+                "tool_name": "automatic_retrieval",
+                "status": "failed",
+                "error": retrieval_error,
+            }
+        )
+    else:
+        tool_call_summaries.append(
+            {
+                "tool_name": "automatic_retrieval",
+                "status": "completed",
+                "result_summary": f"{len(search_results)} chunks retrieved.",
+            }
+        )
+
     try:
         # --- Agent loop ---
         while iterations_used < max_iterations:
@@ -236,6 +363,8 @@ def run_agent(
                 tool_call_summaries=tool_call_summaries,
                 iteration=iterations_used,
                 execution_id=execution.pk,
+                retrieved_context=retrieved_context,
+                retrieval_error=retrieval_error,
             )
 
             # Check if the LLM produced a final answer (no tool call)
@@ -395,13 +524,18 @@ def _ask_llm(
     tool_call_summaries: List[Dict[str, Any]],
     iteration: int,
     execution_id: int | None = None,
+    retrieved_context: str = "",
+    retrieval_error: str = "",
 ) -> LLMResponse:
     """Ask the LLM provider for the next response or tool call."""
-    system_prompt = _build_agent_system_prompt()
+    system_prompt = _build_agent_system_prompt(
+        retrieved_context=retrieved_context,
+    )
     user_prompt = _build_agent_user_prompt(
         query_text=query_text,
         tool_call_summaries=tool_call_summaries,
         iteration=iteration,
+        retrieval_error=retrieval_error,
     )
     try:
         return llm_provider.generate(
@@ -425,32 +559,42 @@ def _ask_llm(
         ) from exc
 
 
-def _build_agent_system_prompt() -> str:
-    return """You are a helpful AI assistant with access to read-only tools.
+def _build_agent_system_prompt(*, retrieved_context: str = "") -> str:
+    """Build the agent system prompt.
+
+    Includes retrieved knowledge base context when available, so the LLM can
+    answer grounded questions without first issuing a tool call.
+    """
+    context_section = ""
+    if retrieved_context.strip():
+        context_section = (
+            "\n\nKnowledge base context (retrieved automatically):\n"
+            + retrieved_context.strip()
+            + "\n\n"
+        )
+
+    return f"""You are a helpful AI assistant with access to read-only tools.
 
 Available tools:
 - search_knowledge_base: Search the knowledge base for relevant content.
-  Arguments: {"query": "string", "limit": integer 1-10, "threshold": number 0-1}
+  Arguments: {{"query": "string", "limit": integer 1-10, "threshold": number 0-1}}
 - get_source_details: Get details for specific source chunks.
-  Arguments: {"chunk_ids": "comma-separated integers"}
+  Arguments: {{"chunk_ids": "comma-separated integers"}}{context_section}
 
 Rules:
 1. Only use the provided tools. Do not invent tools or sources.
 2. All searches are scoped to the authorized knowledge base.
-3. When a user asks about uploaded documents, CVs, or information that may
-   exist in the knowledge base, ALWAYS search first using
-   search_knowledge_base before answering.
-4. Never ask the user to upload or provide a document before searching the
-   authorized knowledge base.
-5. Never fabricate document contents or search results.
-6. If search returns no relevant results, explain that clearly to the user.
-7. When you have enough information, provide a final answer without tool calls.
-8. If a tool fails, explain the limitation to the user.
-9. Never claim a tool executed when it did not.
-10. Answer in the same language as the user's question.
+3. Answer using the knowledge base context when relevant. Do not ask the user
+   to upload or provide documents that may already be indexed.
+4. Never fabricate document contents or search results.
+5. If the context does not contain enough information, say so clearly.
+6. When you have enough information, provide a final answer without tool calls.
+7. If a tool fails, explain the limitation to the user.
+8. Never claim a tool executed when it did not.
+9. Answer in the same language as the user's question.
 
 To call a tool, respond with:
-TOOL_CALL: {"tool_name": "search_knowledge_base", "arguments": {"query": "..."}}
+TOOL_CALL: {{"tool_name": "search_knowledge_base", "arguments": {{"query": "..."}}}}
 
 To give a final answer, respond with plain text (no TOOL_CALL prefix).
 """
@@ -461,11 +605,20 @@ def _build_agent_user_prompt(
     query_text: str,
     tool_call_summaries: List[Dict[str, Any]],
     iteration: int,
+    retrieval_error: str = "",
 ) -> str:
     parts = [
         f"User question: {query_text}",
         f"Iteration: {iteration}",
     ]
+    if retrieval_error:
+        parts.append("")
+        parts.append(
+            "Knowledge base retrieval failed: "
+            "the system was unable to search indexed documents. "
+            "Answer from your own knowledge without claiming "
+            "document-based facts."
+        )
     if tool_call_summaries:
         parts.append("")
         parts.append("Previous tool results:")

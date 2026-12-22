@@ -474,6 +474,51 @@ resource "aws_s3_bucket_public_access_block" "static_media" {
 }
 
 # ---------------------------------------------------------------------------
+# ECR repository for container images
+# ---------------------------------------------------------------------------
+resource "aws_ecr_repository" "app" {
+  count                 = var.create_ecr ? 1 : 0
+  name                  = var.ecr_repository_name
+  image_tag_mutability  = var.ecr_tag_mutability
+  image_scanning_configuration {
+    scan_on_push        = var.ecr_image_scan_on_push
+  }
+
+  tags = {
+    Name        = "${var.project_name}-${var.environment}-ecr"
+    Environment = var.environment
+  }
+
+  lifecycle_policy {
+    policy = jsonencode({
+      rules = [
+        {
+          rulePriority = 1
+          description  = "Expire old images"
+          selection = {
+            tagStatus = var.ecr_lifecycle_tag_status
+            countType = "imageCountMoreThan"
+            countNumber = var.ecr_lifecycle_max_image_count
+          }
+          action = { type = "expire" }
+        },
+        {
+          rulePriority = 2
+          description  = "Expire old untagged images by age"
+          selection = {
+            tagStatus = "any"
+            countType = "sinceImagePush"
+            countUnit = "days"
+            countNumber = var.ecr_lifecycle_max_image_age_days
+          }
+          action = { type = "expire" }
+        }
+      ]
+    })
+  }
+}
+
+# ---------------------------------------------------------------------------
 # Application Load Balancer (optional)
 # ---------------------------------------------------------------------------
 resource "aws_lb" "main" {

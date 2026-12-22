@@ -219,3 +219,56 @@ variable "secret_key" {
     error_message = "secret_key is required and must be at least 32 characters long."
   }
 }
+
+# ---------------------------------------------------------------------------
+# ECR
+# ---------------------------------------------------------------------------
+variable "create_ecr" {
+  description = "Whether to create an ECR repository for container images"
+  type        = bool
+  default     = true
+}
+
+variable "ecr_repository_name" {
+  description = "Name of the ECR repository for container images"
+  type        = string
+  default     = "sniperai/app"
+}
+
+variable "ecr_tag_mutability" {
+  description = "Tag mutability setting for ECR repository (IMMUTABLE or MUTABLE)"
+  type        = string
+  default     = "IMMUTABLE"
+  validation {
+    condition     = contains(["IMMUTABLE", "MUTABLE"], var.ecr_tag_mutability)
+    error_message = "ecr_tag_mutability must be either 'IMMUTABLE' or 'MUTABLE'."
+  }
+}
+
+variable "ecr_image_scan_on_push" {
+  description = "Whether to enable image scanning on push to ECR"
+  type        = bool
+  default     = true
+}
+
+variable "ecr_lifecycle_max_image_age_days" {
+  description = "Maximum age in days for ECR images before lifecycle expiration"
+  type        = number
+  default     = 30
+}
+
+variable "ecr_lifecycle_max_image_count" {
+  description = "Maximum number of images to retain in ECR before lifecycle expiration"
+  type        = number
+  default     = 10
+}
+
+variable "ecr_lifecycle_tag_status" {
+  description = "Tag status for ECR lifecycle policy (any, tagged, untagged)"
+  type        = string
+  default     = "any"
+  validation {
+    condition     = contains(["any", "tagged", "untagged"], var.ecr_lifecycle_tag_status)
+    error_message = "ecr_lifecycle_tag_status must be one of: any, tagged, untagged."
+  }
+}

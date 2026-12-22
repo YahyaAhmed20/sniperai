@@ -57,6 +57,16 @@ output "s3_bucket_name" {
   value       = aws_s3_bucket.static_media.bucket
 }
 
+output "ecr_repository_url" {
+  description = "URL of the ECR repository for container images"
+  value       = length(aws_ecr_repository.app) > 0 ? aws_ecr_repository.app[0].repository_url : null
+}
+
+output "ecr_repository_name" {
+  description = "Name of the ECR repository"
+  value       = length(aws_ecr_repository.app) > 0 ? aws_ecr_repository.app[0].name : null
+}
+
 output "alb_dns_name" {
   description = "DNS name of the Application Load Balancer"
   value       = var.create_alb ? aws_lb.main[0].dns_name : null

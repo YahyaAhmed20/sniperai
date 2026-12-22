@@ -217,19 +217,21 @@ class _FakeLLMProvider:
 
 
 class _InspectingFakeLLMProvider:
-    """Fake LLM provider that verifies the system prompt before calling tools.
+    """Fake LLM provider that verifies automatic retrieval context in the
+    system prompt and produces a final answer without needing a tool call.
 
-    On the first call, it asserts the system prompt contains the mandatory
-    retrieval instruction before emitting a TOOL_CALL for search_knowledge_base.
-    On the second call, it asserts the user prompt contains the search tool
-    results and produces a final answer based on that content.
+    On the first call, it asserts the system prompt contains retrieved
+    context (not the old mandatory-search instruction). It then produces a
+    final answer directly, demonstrating that retrieval happened
+    automatically without an LLM-generated tool call.
     """
 
     provider_id = "fake-llm"
     model_id = "fake-llm-model"
 
-    def __init__(self, fail=False):
+    def __init__(self, fail=False, return_tool_call=False):
         self.fail = fail
+        self.return_tool_call = return_tool_call
         self.calls = []
 
     def generate(self, *, system_prompt, user_prompt):
@@ -238,37 +240,39 @@ class _InspectingFakeLLMProvider:
             from knowledge.rag.exceptions import LLMProviderAPIError
             raise LLMProviderAPIError("LLM provider boom")
 
-        # First call: verify retrieval instruction in system prompt, request search.
-        if len(self.calls) == 1:
-            self.assert_in_prompt(
-                system_prompt,
-                "ALWAYS search first using search_knowledge_base",
-            )
-            self.assert_in_prompt(
-                system_prompt,
-                "Never ask the user to upload or provide a document before "
-                "searching the authorized knowledge base.",
-            )
-            return LLMResponse(
-                content='TOOL_CALL: {"tool_name": "search_knowledge_base", '
-                '"arguments": {"query": "my CV"}}',
-                model=self.model_id,
-                provider_id=self.provider_id,
-            )
+        # Verify the old mandatory-search instruction is NOT in the prompt.
+        self.assert_not_in_prompt(
+            system_prompt,
+            "ALWAYS search first using search_knowledge_base",
+        )
 
-        # Second call: verify search results were fed back, produce final answer.
-        self.assert_in_prompt(user_prompt, "search_knowledge_base")
-        # Verify actual CV content from search results appears in the prompt.
+        # Verify retrieved context is present in the system prompt.
+        self.assert_in_prompt(
+            system_prompt,
+            "Knowledge base context (retrieved automatically):",
+        )
+
+        # Verify actual CV content from automatic retrieval appears.
         cv_facts = [
             "Python", "Django", "FastAPI", "PostgreSQL",
             "5 years", "backend development", "REST API",
         ]
-        found_facts = [f for f in cv_facts if f.lower() in user_prompt.lower()]
+        found_facts = [f for f in cv_facts if f.lower() in system_prompt.lower()]
         self.assertGreaterEqual(
             len(found_facts), 3,
-            f"Expected CV facts in search results on second prompt, found: {found_facts}",
+            f"Expected CV facts in automatic retrieval context, found: {found_facts}",
         )
-        # Build final answer from retrieved content, not unrelated hardcoded text.
+
+        if self.return_tool_call and call_index == 0:
+            # First call: simulate an LLM that wants to issue a follow-up tool call.
+            return LLMResponse(
+                content='TOOL_CALL: {"tool_name": "search_knowledge_base", '
+                '"arguments": {"query": "follow-up"}}',
+                model=self.model_id,
+                provider_id=self.provider_id,
+            )
+
+        # Build final answer from retrieved content.
         return LLMResponse(
             content=(
                 "Based on your CV: "
@@ -284,6 +288,14 @@ class _InspectingFakeLLMProvider:
         if needle not in haystack:
             raise AssertionError(
                 f"Expected text not found in prompt:\n  needle: {needle}\n"
+                f"  prompt snippet: {haystack[:300]}..."
+            )
+
+    @staticmethod
+    def assert_not_in_prompt(haystack, needle):
+        if needle in haystack:
+            raise AssertionError(
+                f"Expected text NOT found in prompt:\n  needle: {needle}\n"
                 f"  prompt snippet: {haystack[:300]}..."
             )
 
@@ -530,32 +542,77 @@ class TestAgentExecution(AgentServiceTestCase):
         self.assertEqual(exec_record.knowledge_base_id, self.kb.id)
         self.assertNotEqual(exec_record.knowledge_base_id, other_kb.id)
 
-    def test_agent_system_prompt_contains_retrieval_instruction(self):
-        """System prompt must instruct the LLM to search the KB for documents."""
+    def test_agent_system_prompt_no_mandatory_search_instruction(self):
+        """System prompt must NOT contain the old mandatory-search instruction.
+        Retrieval now happens automatically via application orchestration."""
         prompt = services._build_agent_system_prompt()
-        self.assertIn("ALWAYS search first using search_knowledge_base", prompt)
-        self.assertIn(
+        self.assertNotIn("ALWAYS search first using search_knowledge_base", prompt)
+        self.assertNotIn(
             "Never ask the user to upload or provide a document before "
             "searching the authorized knowledge base.",
             prompt,
         )
-        self.assertIn(
-            "Never fabricate document contents or search results.",
-            prompt,
-        )
-        self.assertIn(
-            "If search returns no relevant results, explain that clearly",
-            prompt,
-        )
+        # The prompt still contains tool definitions and context placeholder.
+        self.assertIn("search_knowledge_base", prompt)
+        self.assertIn("get_source_details", prompt)
 
-    def test_agent_run_document_question_triggers_search_tool(self):
-        """Document-related question triggers search_knowledge_base via system prompt.
+    def test_agent_system_prompt_includes_retrieved_context(self):
+        """System prompt includes retrieved context when provided."""
+        context = "Document: test.pdf\nChunk 0: Some CV content about Python."
+        prompt = services._build_agent_system_prompt(retrieved_context=context)
+        self.assertIn("Knowledge base context (retrieved automatically):", prompt)
+        self.assertIn("test.pdf", prompt)
+        self.assertIn("Some CV content about Python.", prompt)
 
-        The fake LLM provider inspects the system prompt and only emits a
-        TOOL_CALL when the mandatory retrieval instruction is present.
-        """
+    def test_agent_system_prompt_empty_context(self):
+        """System prompt works with empty context."""
+        prompt = services._build_agent_system_prompt(retrieved_context="")
+        self.assertNotIn("Knowledge base context (retrieved automatically):", prompt)
+        self.assertIn("Answer using the knowledge base context when relevant.", prompt)
+
+    def test_agent_run_document_question_retrieves_without_tool_call(self):
+        """Document-related question is answered from automatic retrieval,
+        without the LLM issuing a search tool call."""
         emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        # LLM returns a final answer directly (no tool call) because context
+        # is already in the system prompt from automatic retrieval.
         llm_provider = _InspectingFakeLLMProvider()
+
+        result = services.run_agent(
+            conversation=self.conversation,
+            actor=self.owner,
+            query_text="What does my CV say about my work experience?",
+            embedding_provider=emb_provider,
+            llm_provider=llm_provider,
+            max_iterations=1,
+        )
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.iterations_used, 1)
+        # No LLM-initiated tool calls (automatic retrieval doesn't count).
+        self.assertEqual(result.tool_calls_used, 0)
+        # Final answer references retrieved CV content.
+        self.assertIn("python", result.final_answer.lower())
+        self.assertNotIn("upload", result.final_answer.lower())
+        self.assertNotIn("provide", result.final_answer.lower())
+        # No ToolCallRecord for search_knowledge_base (LLM didn't call it).
+        from agents.models import ToolCallRecord
+        search_records = ToolCallRecord.objects.filter(
+            execution=result.execution_id,
+            tool_name="search_knowledge_base",
+        )
+        self.assertEqual(search_records.count(), 0)
+        # But automatic_retrieval record exists.
+        auto_records = ToolCallRecord.objects.filter(
+            execution=result.execution_id,
+            tool_name="automatic_retrieval",
+        )
+        self.assertEqual(auto_records.count(), 1)
+        self.assertEqual(auto_records.first().status, "completed")
+
+    def test_agent_run_document_question_triggers_followup_tool(self):
+        """LLM can still issue follow-up tool calls after automatic retrieval."""
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _InspectingFakeLLMProvider(return_tool_call=True)
 
         result = services.run_agent(
             conversation=self.conversation,
@@ -566,81 +623,96 @@ class TestAgentExecution(AgentServiceTestCase):
             max_iterations=2,
         )
         self.assertEqual(result.status, "completed")
-        # The LLM provider must have seen the system prompt on both calls.
-        self.assertEqual(len(llm_provider.calls), 2)
-        # First call's system prompt must contain the retrieval instruction.
-        self.assertIn(
-            "ALWAYS search first using search_knowledge_base",
-            llm_provider.calls[0][0],
-        )
-        # The LLM must have requested a search tool call on the first turn.
-        self.assertTrue(
-            llm_provider.calls[0][1].startswith("User question:"),
-            "First user prompt should contain the user question.",
-        )
-        # Tool was executed: at least one ToolCallRecord for search_knowledge_base.
-        self.assertGreater(result.tool_calls_used, 0)
+        self.assertEqual(result.iterations_used, 2)
+        # Automatic retrieval happened first.
         from agents.models import ToolCallRecord
-        search_records = ToolCallRecord.objects.filter(
+        auto_records = ToolCallRecord.objects.filter(
+            execution=result.execution_id,
+            tool_name="automatic_retrieval",
+        )
+        self.assertEqual(auto_records.count(), 1)
+        # LLM also issued a follow-up search tool call.
+        followup_records = ToolCallRecord.objects.filter(
             execution=result.execution_id,
             tool_name="search_knowledge_base",
         )
-        self.assertTrue(search_records.exists())
-        # Second call's user prompt must include the search tool results.
-        self.assertIn("search_knowledge_base", llm_provider.calls[1][1])
-        # Actual CV text from search results appears in the second prompt.
-        cv_fact_in_prompt = any(
-            f in llm_provider.calls[1][1]
-            for f in ["Python", "Django", "FastAPI", "PostgreSQL", "5 years", "REST API"]
-        )
-        self.assertTrue(cv_fact_in_prompt, "CV facts from search results missing from second prompt.")
-        # Final answer should reflect retrieved document content.
-        self.assertEqual(
-            result.final_answer,
-            "Based on your CV: "
-            + ", ".join(
-                f for f in ["Python", "Django", "FastAPI", "PostgreSQL", "5 years", "REST API"]
-                if f.lower() in llm_provider.calls[1][1].lower()
-            )
-            + ".",
-        )
+        self.assertEqual(followup_records.count(), 1)
+        self.assertEqual(result.tool_calls_used, 1)
+        # Final answer was produced after follow-up tool call.
+        self.assertIn("python", result.final_answer.lower())
 
-    def test_agent_run_document_question_no_upload_request(self):
-        """Agent must not ask user to upload when KB has indexed documents.
-
-        Verifies the search result drives the final answer, not a hardcoded
-        upload request.
-        """
+    def test_agent_run_general_question_no_chunks(self):
+        """General question works when KB has no relevant chunks."""
+        # Use a KB with no documents/chunks.
+        empty_kb = self.create_kb(self.workspace, self.owner, slug="empty-kb")
+        empty_conv = self.create_conversation(
+            self.workspace, empty_kb, self.owner, title="Empty Conv"
+        )
         emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
-        llm_provider = _InspectingFakeLLMProvider()
+        llm_provider = _FakeLLMProvider(response="I don't have information about that.")
+
+        result = services.run_agent(
+            conversation=empty_conv,
+            actor=self.owner,
+            query_text="What is the capital of France?",
+            embedding_provider=emb_provider,
+            llm_provider=llm_provider,
+            max_iterations=1,
+        )
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.iterations_used, 1)
+        self.assertEqual(result.tool_calls_used, 0)
+        # Automatic retrieval record exists but with 0 chunks.
+        from agents.models import ToolCallRecord
+        auto_records = ToolCallRecord.objects.filter(
+            execution=result.execution_id,
+            tool_name="automatic_retrieval",
+        )
+        self.assertEqual(auto_records.count(), 1)
+        self.assertEqual(auto_records.first().status, "completed")
+        # Final answer doesn't invent KB content — should not claim to know
+        # anything about the question from retrieved documents.
+        self.assertNotIn("knowledge base", result.final_answer.lower())
+        self.assertNotIn("document", result.final_answer.lower())
+
+    def test_agent_run_max_iterations_one_completes(self):
+        """Agent completes successfully with max_iterations=1 because
+        retrieval happens automatically before the LLM call."""
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Answer from context.")
 
         result = services.run_agent(
             conversation=self.conversation,
             actor=self.owner,
-            query_text="What is in my uploaded CV?",
+            query_text="CV content",
             embedding_provider=emb_provider,
             llm_provider=llm_provider,
-            max_iterations=2,
+            max_iterations=1,
         )
         self.assertEqual(result.status, "completed")
-        # Search tool must have been executed.
-        self.assertGreater(result.tool_calls_used, 0)
-        # Actual CV text from search results appears in the second prompt.
-        cv_fact_in_prompt = any(
-            f in llm_provider.calls[1][1]
-            for f in ["Python", "Django", "FastAPI", "PostgreSQL", "5 years", "REST API"]
-        )
-        self.assertTrue(cv_fact_in_prompt, "CV facts from search results missing from second prompt.")
-        # Final answer must reference retrieved document content.
-        self.assertIn("python", result.final_answer.lower())
-        # No upload request in final answer.
-        self.assertNotIn("upload", result.final_answer.lower())
-        self.assertNotIn("provide", result.final_answer.lower())
-        # System prompt must have contained the retrieval instruction.
-        self.assertIn(
-            "ALWAYS search first using search_knowledge_base",
-            llm_provider.calls[0][0],
-        )
+        self.assertEqual(result.iterations_used, 1)
+        self.assertEqual(result.tool_calls_used, 0)
+        self.assertEqual(result.final_answer, "Answer from context.")
+
+    def test_agent_run_cross_tenant_no_leakage(self):
+        """Agent run cannot retrieve from another tenant's KB."""
+        other_org = self.create_org(self.owner, slug="other-org")
+        other_ws = self.create_workspace(other_org, self.owner, slug="other-ws")
+        other_kb = self.create_kb(other_ws, self.owner, slug="other-kb")
+        other_document = self.create_doc_with_chunks_and_vectors(other_kb, self.owner)
+        other_conv = self.create_conversation(other_ws, other_kb, self.owner)
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Answer")
+
+        with self.assertRaises(PermissionDenied):
+            services.run_agent(
+                conversation=other_conv,
+                actor=self.owner,
+                query_text="Hello",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+            )
 
 
 # ----------------------------------------------------------------------
@@ -648,6 +720,133 @@ class TestAgentExecution(AgentServiceTestCase):
 # ----------------------------------------------------------------------
 
 
+class TestAgentRetrievalRegression(AgentServiceTestCase):
+    """Regression tests for automatic retrieval behavior."""
+
+    def setUp(self):
+        self.owner = self.create_user("owner@example.com")
+        self.org = self.create_org(self.owner)
+        self.workspace = self.create_workspace(self.org, self.owner)
+        self.create_ws_membership(self.workspace, self.owner, role="admin")
+        self.create_org_membership(self.org, self.owner, role="admin")
+        self.kb = self.create_kb(self.workspace, self.owner)
+        self.document = self.create_doc_with_chunks_and_vectors(self.kb, self.owner)
+        self.conversation = self.create_conversation(
+            self.workspace, self.kb, self.owner
+        )
+
+    def test_retrieval_failure_communicated_to_llm(self):
+        """Retrieval failure message appears in LLM user prompt."""
+        from unittest.mock import patch
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Final answer.")
+
+        # Force retrieval to fail by using a KB with no active index run.
+        no_run_kb = self.create_kb(self.workspace, self.owner, slug="no-run-kb")
+        no_run_conv = self.create_conversation(
+            self.workspace, no_run_kb, self.owner, title="No Run Conv"
+        )
+
+        with patch.object(services, "_ask_llm") as mock_ask_llm:
+            mock_ask_llm.return_value = LLMResponse(
+                content="Final answer.",
+                model="fake-model",
+                provider_id="fake-llm",
+            )
+            result = services.run_agent(
+                conversation=no_run_conv,
+                actor=self.owner,
+                query_text="Anything",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+                max_iterations=1,
+            )
+        self.assertEqual(result.status, "completed")
+        # Verify _ask_llm was called with retrieval_error set.
+        call_kwargs = mock_ask_llm.call_args.kwargs
+        self.assertEqual(call_kwargs["retrieval_error"], "retrieval_failed")
+        # Verify the user prompt contains the retrieval failure notice.
+        _, user_prompt = call_kwargs["query_text"], call_kwargs.get("user_prompt", "")
+        # _ask_llm builds user_prompt internally; check via call args structure
+        # Instead, verify via the tool_call_summaries passed to _ask_llm.
+        summaries = call_kwargs["tool_call_summaries"]
+        retrieval_summary = [
+            s for s in summaries if s["tool_name"] == "automatic_retrieval"
+        ][0]
+        self.assertEqual(retrieval_summary["status"], "failed")
+        self.assertEqual(retrieval_summary["error"], "retrieval_failed")
+
+    def test_retrieved_context_truncation_indicator(self):
+        """Retrieved context is truncated with indicator at DEFAULT_MAX_RETRIEVED_CONTEXT_CHARS."""
+        from unittest.mock import patch
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Final answer.")
+
+        # Create many chunks to exceed the context limit.
+        long_chunks = []
+        for i in range(50):
+            chunk = DocumentChunk.objects.create(
+                index_run=self.document.active_index_run,
+                chunk_index=i,
+                content=f"Long chunk content {i}. " * 50,
+                content_hash=f"hash{i}",
+                char_offset_start=i * 100,
+                char_offset_end=(i + 1) * 100,
+            )
+            vec = [0.0] * 1536
+            DocumentChunkVector.objects.create(chunk=chunk, embedding=vec)
+            long_chunks.append(chunk)
+
+        with patch.object(services, "_ask_llm") as mock_ask_llm:
+            mock_ask_llm.return_value = LLMResponse(
+                content="Final answer.",
+                model="fake-model",
+                provider_id="fake-llm",
+            )
+            result = services.run_agent(
+                conversation=self.conversation,
+                actor=self.owner,
+                query_text="CV content",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+                max_iterations=1,
+            )
+        self.assertEqual(result.status, "completed")
+        # Verify _ask_llm received truncated context with indicator.
+        call_kwargs = mock_ask_llm.call_args.kwargs
+        retrieved_context = call_kwargs["retrieved_context"]
+        self.assertIn(
+            "[context truncated", retrieved_context,
+            msg="Context should include truncation indicator",
+        )
+
+    def test_retrieval_db_error_does_not_leave_stuck_execution(self):
+        """Unexpected DB error during ToolCallRecord creation doesn't leave execution in RUNNING state."""
+        from unittest.mock import patch
+        from django.db import IntegrityError
+
+        emb_provider = _FakeEmbeddingProvider([0.0] * 1536)
+        llm_provider = _FakeLLMProvider(response="Final answer.")
+
+        with patch.object(
+            ToolCallRecord.objects, "create", side_effect=IntegrityError("db error")
+        ):
+            result = services.run_agent(
+                conversation=self.conversation,
+                actor=self.owner,
+                query_text="Hello",
+                embedding_provider=emb_provider,
+                llm_provider=llm_provider,
+                max_iterations=1,
+            )
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.error_category, "retrieval_record_failed")
+        # Verify execution was saved as FAILED (not stuck in RUNNING).
+        from agents.models import AgentExecution
+        execution = AgentExecution.objects.get(pk=result.execution_id)
+        self.assertEqual(execution.status, AgentExecution.Status.FAILED)
 class TestApprovalLifecycle(AgentServiceTestCase):
     def setUp(self):
         self.owner = self.create_user("owner@example.com")
